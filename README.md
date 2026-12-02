@@ -62,11 +62,17 @@ Pages workflow installs Emscripten and rebuilds them before deploying.
 npm run typecheck
 npm test
 npm run core:build
+npm run core:test
 npm run build
 ```
 
 `npm run build` refuses to produce a deployment bundle unless both WebAssembly
 artifacts are present, so CI cannot publish a dashboard without its core.
+
+The native integration suite (`npm run core:test`) runs synthetic ROM programs
+against the built WebAssembly core, including U8, EPS, and T4x breakpoints,
+stepping, memory watchpoints, disassembly, and snapshots. It requires no
+calculator firmware. Long Step Over/Out operations can be interrupted with Pause.
 
 ## Importing a model
 

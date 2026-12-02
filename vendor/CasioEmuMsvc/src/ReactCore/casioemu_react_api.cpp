@@ -140,7 +140,7 @@ namespace {
 		std::vector<uint8_t> bytes(16, 0);
 		for (size_t i = 0; i < bytes.size(); ++i) {
 			const size_t source = address + i;
-			bytes[i] = source < g_emulator->chipset.rom_data.size() ? g_emulator->chipset.rom_data[source] : 0xFF;
+			bytes[i] = static_cast<uint8_t>(g_emulator->chipset.mmu.ReadCode(source & ~size_t(1)) >> ((source & 1) * 8));
 		}
 		std::stringstream stream;
 		uint8_t* cursor = bytes.data();
@@ -153,19 +153,20 @@ namespace {
 	std::string DecodeEps(uint32_t address, int* consumed) {
 		if (!g_emulator || !g_emulator->chipset.epscpu) return {};
 		const size_t word_count = g_emulator->chipset.epscpu->RomWordCount();
-		std::vector<char> disasm((word_count + 1) * 4, 0);
-		for (size_t i = 0; i <= word_count; ++i) {
-			const uint16_t word = g_emulator->chipset.epscpu->ReadCodeWord(static_cast<uint32_t>(i));
+		if (address >= word_count) { *consumed = 1; return "<unmapped>"; }
+		std::vector<char> disasm(8, 0);
+		for (size_t i = 0; i < 2; ++i) {
+			const uint16_t word = g_emulator->chipset.epscpu->ReadCodeWord(address + static_cast<uint32_t>(i));
 			disasm[i * 4 + 0] = static_cast<char>((word >> 12) & 0xF);
 			disasm[i * 4 + 1] = static_cast<char>((word >> 8) & 0xF);
 			disasm[i * 4 + 2] = static_cast<char>((word >> 4) & 0xF);
 			disasm[i * 4 + 3] = static_cast<char>(word & 0xF);
 		}
 		bool is_long = false;
-		char* result = decodeeps(disasm.data(), static_cast<int>(address), is_long);
+		char* result = decodeeps(disasm.data(), 0, is_long);
 		std::string text = result ? result : "";
 		std::free(result);
-		*consumed = is_long ? 4 : 2;
+		*consumed = is_long ? 2 : 1;
 		return text;
 	}
 
@@ -194,7 +195,10 @@ namespace {
 		else if (auto* eps = g_emulator->chipset.epscpu) {
 			g_execution_breakpoints = eps->ExecutionBreakpointDetails();
 			g_memory_breakpoints = eps->MemoryBreakpoints();
-		}
+		} else {
+            g_execution_breakpoints = g_emulator->chipset.cpu.ExecutionBreakpointDetails();
+            g_memory_breakpoints = g_emulator->chipset.cpu.MemoryBreakpoints();
+        }
 	}
 
 	void AppendLe32(std::vector<uint8_t>& out, uint32_t value) {
@@ -267,31 +271,25 @@ namespace {
 		return false;
 	}
 
-	bool RunNativeStep(casioemu::DebugStopReason requested) {
-		if (!g_emulator) return false;
-		g_emulator->SetPaused(true);
-		if (auto* core = g_emulator->chipset.t4x) {
-			if (requested == casioemu::DebugStopReason::Step) core->RequestStepInto();
-			else if (requested == casioemu::DebugStopReason::StepOver) core->RequestStepOver();
-			else if (!core->RequestStepOut()) return false;
-			for (int i = 0; i < 1000000; ++i) {
-				core->RunBatch(1);
-				if (core->LastDebugStop().stopped()) return true;
-			}
-			return false;
-		}
-		if (auto* eps = g_emulator->chipset.epscpu) {
-			if (requested == casioemu::DebugStopReason::Step) eps->RequestStepInto();
-			else if (requested == casioemu::DebugStopReason::StepOver) eps->RequestStepOver();
-			else if (!eps->RequestStepOut()) return false;
-			for (int i = 0; i < 1000000; ++i) {
-				eps->Next();
-				if (eps->LastDebugStop().stopped()) return true;
-			}
-			return false;
-		}
-		return false;
-	}
+    template<class Action> auto WithDebugCore(Action action) {
+        if (g_emulator->chipset.t4x) return action(*g_emulator->chipset.t4x);
+        if (g_emulator->chipset.epscpu) return action(*g_emulator->chipset.epscpu);
+        return action(g_emulator->chipset.cpu);
+    }
+    bool RunNativeStep(casioemu::DebugStopReason requested) {
+        if (!g_emulator) { SetError("No model is loaded."); return false; }
+        g_emulator->SetPaused(true);
+        const bool armed = WithDebugCore([&](auto& core) {
+            if (requested == casioemu::DebugStopReason::Step) core.RequestStepInto();
+            else if (requested == casioemu::DebugStopReason::StepOver) core.RequestStepOver();
+            else if (!core.RequestStepOut()) return false;
+            return true;
+        });
+        if (!armed) { SetError("Cannot step out: no active call frame."); return false; }
+        g_emulator->SetPaused(false);
+        ResetClock();
+        return true;
+    }
 
 	void WriteJsonRect(std::ostringstream& out, const Rect& rect) {
 		out << "{\"x\":" << rect.x << ",\"y\":" << rect.y
@@ -443,7 +441,7 @@ namespace {
 		out << ",\"frame\":{\"width\":" << g_frame_width << ",\"height\":" << g_frame_height
 			<< ",\"hasStatusRow\":" << (g_had_status_row ? "true" : "false") << "}";
 		out << ",\"capabilities\":{\"native\":true,\"debugger\":"
-			<< ((g_emulator->chipset.t4x || g_emulator->chipset.epscpu) ? "true" : "false")
+			<< "true"
 			<< ",\"snapshots\":true,\"memory\":true,\"disassembly\":true}";
 		out << "}";
 		return out.str();
@@ -541,6 +539,7 @@ void ce_shutdown() {
 
 int ce_start() {
 	if (!g_emulator) return -1;
+    WithDebugCore([](auto& core) { core.RequestContinue(); });
 	g_emulator->SetPaused(false);
 	ResetClock();
 	return 0;
@@ -548,6 +547,7 @@ int ce_start() {
 
 int ce_pause(int paused) {
 	if (!g_emulator) return -1;
+    if (!paused) WithDebugCore([](auto& core) { core.RequestContinue(); });
 	g_emulator->SetPaused(paused != 0);
 	return 0;
 }
@@ -648,27 +648,26 @@ int ce_unbind_key(int keycode) {
 int ce_handle_key(int keycode, int pressed) {
 	auto* keyboard = Keyboard();
 	if (!keyboard) return -1;
-	keyboard->HandleKeycode(keycode, pressed != 0);
-	return 0;
+	return keyboard->HandleKeycode(keycode, pressed != 0) ? 0 : 1;
 }
 
 int ce_read_memory(uint32_t address, int length, uint8_t* out) {
 	if (!g_emulator || !out || length < 0) return -1;
-	if (length > kMaxTextResult) return -2;
+	if (length > kMaxTextResult || address > 0xffffff || static_cast<uint32_t>(length) > 0x1000000 - address) { SetError("Memory range is invalid."); return -2; }
 	for (int i = 0; i < length; ++i) {
 		if (auto* core = g_emulator->chipset.t4x)
 			out[i] = core->ReadDebugMemory(address + static_cast<uint32_t>(i));
 		else if (auto* eps = g_emulator->chipset.epscpu)
 			out[i] = eps->ReadDebugMemory(address + static_cast<uint32_t>(i));
 		else
-			out[i] = g_emulator->chipset.mmu.ReadData(address + static_cast<size_t>(i));
+			out[i] = g_emulator->chipset.mmu.ReadDebugMemory(address + static_cast<uint32_t>(i));
 	}
 	return length;
 }
 
 int ce_write_memory(uint32_t address, const uint8_t* data, int length) {
 	if (!g_emulator || !data || length < 0) return -1;
-	if (length > kMaxTextResult) return -2;
+	if (length > kMaxTextResult || address > 0xffffff || static_cast<uint32_t>(length) > 0x1000000 - address) { SetError("Memory range is invalid."); return -2; }
 	if (!g_emulator->GetPaused()) return -3;
 	for (int i = 0; i < length; ++i) {
 		if (auto* core = g_emulator->chipset.t4x)
@@ -676,7 +675,7 @@ int ce_write_memory(uint32_t address, const uint8_t* data, int length) {
 		else if (auto* eps = g_emulator->chipset.epscpu)
 			eps->WriteDebugMemory(address + static_cast<uint32_t>(i), data[i]);
 		else
-			g_emulator->chipset.mmu.WriteData(address + static_cast<size_t>(i), data[i]);
+			g_emulator->chipset.mmu.WriteDebugMemory(address + static_cast<uint32_t>(i), data[i]);
 	}
 	return length;
 }
@@ -720,6 +719,9 @@ const char* ce_registers_json() {
 		add("sp", cpu.reg_sp.raw);
 		add("psw", cpu.reg_psw.raw);
 		add("dsr", cpu.reg_dsr.raw);
+		add("csr", cpu.reg_csr.raw);
+		add("ea", cpu.reg_ea.raw);
+		add("lr", (cpu.reg_lcsr.raw << 16) | cpu.reg_lr.raw);
 		for (unsigned i = 0; i < 16; ++i) {
 			char name[16];
 			std::snprintf(name, sizeof(name), "r%u", i);
@@ -739,8 +741,42 @@ const char* ce_backtrace() {
 	return g_text_result.c_str();
 }
 
+const char* ce_stack_json() {
+    std::ostringstream out;
+    out << "[";
+    bool first = true;
+    auto add = [&](uint32_t address, uint32_t ret, const char* label) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"address\":" << address << ",\"returnAddress\":" << ret << ",\"label\":";
+        WriteJsonString(out, label);
+        out << "}";
+    };
+    if (g_emulator) {
+        if (auto* core = g_emulator->chipset.t4x) {
+            const auto frames = core->StackFrames();
+            for (auto it = frames.rbegin(); it != frames.rend(); ++it)
+                add(it->pc, it->lr, it->interrupt ? "IRQ" : "CALL");
+        } else if (auto* eps = g_emulator->chipset.epscpu) {
+            const auto state = eps->DebugSnapshot();
+            for (unsigned i = state.stack_pointer; i > 0 && i <= state.stack.size(); --i)
+                add(state.stack[i - 1], state.stack[i - 1], "return");
+        } else {
+#ifdef DBG
+            const auto& cpu = g_emulator->chipset.cpu;
+            auto frames = cpu.stack.get_const();
+            for (auto it = frames->rbegin(); it != frames->rend(); ++it)
+                add(it->new_pc, it->lr_pushed ? it->lr : ((cpu.reg_lcsr.raw << 16) | cpu.reg_lr.raw), "CALL");
+#endif
+        }
+    }
+    out << "]";
+    g_text_result = out.str();
+    return g_text_result.c_str();
+}
+
 const char* ce_disassemble(uint32_t address, int count) {
-	if (!g_emulator || count < 0) return "[]";
+	if (!g_emulator || count < 0 || count > 4096 || address > 0xfffff) return "[]";
 	std::ostringstream out;
 	out << "[";
 	uint32_t current = address;
@@ -749,7 +785,7 @@ const char* ce_disassemble(uint32_t address, int count) {
 		std::string text;
 		if (auto* core = g_emulator->chipset.t4x) {
 			text = core->Disassemble(static_cast<uint16_t>(current));
-			consumed = 2;
+			consumed = 1;
 		}
 		else if (g_emulator->chipset.epscpu) {
 			text = DecodeEps(current, &consumed);
@@ -759,18 +795,21 @@ const char* ce_disassemble(uint32_t address, int count) {
 		}
 		if (i) out << ",";
 		out << "{\"address\":" << current << ",\"bytes\":\"";
-		for (int b = 0; b < consumed; ++b) {
-			char hex[4];
-			std::snprintf(hex, sizeof(hex), "%02X", g_emulator->chipset.mmu.ReadCode(current + b));
-			out << hex;
-		}
-		out << "\",\"text\":\"";
-		for (char ch : text) {
-			if (ch == '"' || ch == '\\') out << '\\';
-			if (ch == '\n') out << "\\n";
-			else if (ch >= 32) out << ch;
-		}
-		out << "\"}";
+        const bool word_addressed = g_emulator->chipset.t4x || g_emulator->chipset.epscpu;
+        const int byte_count = word_addressed ? consumed * 2 : consumed;
+        for (int b = 0; b < byte_count; ++b) {
+            uint16_t word;
+            if (auto* core = g_emulator->chipset.t4x) word = core->CodeWord(static_cast<uint16_t>(current + b / 2));
+            else if (auto* eps = g_emulator->chipset.epscpu) word = eps->ReadCodeWord(current + b / 2);
+            else word = g_emulator->chipset.mmu.ReadCode((current + b) & ~uint32_t(1));
+            const unsigned shift = word_addressed ? (b & 1) * 8 : ((current + b) & 1) * 8;
+            char hex[3];
+            std::snprintf(hex, sizeof(hex), "%02X", static_cast<unsigned>((word >> shift) & 0xff));
+            out << hex;
+        }
+        out << "\",\"text\":";
+        WriteJsonString(out, text);
+        out << "}";
 		current += static_cast<uint32_t>(consumed);
 	}
 	out << "]";
@@ -792,9 +831,13 @@ int ce_add_execution_breakpoint(uint32_t address) {
 		bp.enabled = true;
 		if (!eps->ConfigureExecutionBreakpoint(bp)) return -2;
 	}
-	else {
-		return -3;
-	}
+    else {
+        casioemu::ExecutionBreakpoint bp{};
+        bp.address = address;
+        if (!g_emulator->chipset.cpu.ConfigureExecutionBreakpoint(bp)) {
+            SetError("Execution breakpoint address must be an aligned code address."); return -2;
+        }
+    }
 	SyncBreakpointCache();
 	return 0;
 }
@@ -803,7 +846,7 @@ int ce_remove_execution_breakpoint(uint32_t address) {
 	if (!g_emulator) return -1;
 	if (auto* core = g_emulator->chipset.t4x) core->RemoveExecutionBreakpoint(address);
 	else if (auto* eps = g_emulator->chipset.epscpu) eps->RemoveExecutionBreakpoint(address);
-	else return -2;
+	else g_emulator->chipset.cpu.RemoveExecutionBreakpoint(address);
 	SyncBreakpointCache();
 	return 0;
 }
@@ -822,6 +865,7 @@ int ce_add_memory_breakpoint(uint32_t address, int write, int compare_data, uint
 	bool added = false;
 	if (auto* core = g_emulator->chipset.t4x) added = core->AddMemoryBreakpoint(bp);
 	else if (auto* eps = g_emulator->chipset.epscpu) added = eps->AddMemoryBreakpoint(bp);
+    else added = g_emulator->chipset.cpu.AddMemoryBreakpoint(bp);
 	if (!added) return -2;
 	SyncBreakpointCache();
 	return 0;
@@ -832,7 +876,7 @@ int ce_remove_memory_breakpoint(uint32_t address, int write) {
 	bool removed = false;
 	if (auto* core = g_emulator->chipset.t4x) removed = core->RemoveMemoryBreakpoint(address, write != 0);
 	else if (auto* eps = g_emulator->chipset.epscpu) removed = eps->RemoveMemoryBreakpoint(address, write != 0);
-	else return -2;
+	else removed = g_emulator->chipset.cpu.RemoveMemoryBreakpoint(address, write != 0);
 	if (!removed) return -3;
 	SyncBreakpointCache();
 	return 0;
@@ -869,14 +913,12 @@ int ce_step_over() {
 
 int ce_step_out() {
 	if (!g_emulator) return -1;
-	if (!g_emulator->chipset.t4x && !g_emulator->chipset.epscpu) return -3;
 	return RunNativeStep(casioemu::DebugStopReason::StepOut) ? 0 : -2;
 }
 
 int ce_continue() {
 	if (!g_emulator) return -1;
-	if (auto* core = g_emulator->chipset.t4x) core->RequestContinue();
-	else if (auto* eps = g_emulator->chipset.epscpu) eps->RequestContinue();
+    WithDebugCore([](auto& core) { core.RequestContinue(); });
 	g_emulator->SetPaused(false);
 	ResetClock();
 	return 0;
@@ -886,7 +928,7 @@ int ce_run_to(uint32_t address) {
 	if (!g_emulator) return -1;
 	if (auto* core = g_emulator->chipset.t4x) core->RequestRunToAddress(static_cast<uint16_t>(address));
 	else if (auto* eps = g_emulator->chipset.epscpu) eps->RequestRunToAddress(address);
-	else return -2;
+	else g_emulator->chipset.cpu.RequestRunToAddress(address);
 	g_emulator->SetPaused(false);
 	ResetClock();
 	return 0;
@@ -896,7 +938,7 @@ const char* ce_stop_reason() {
 	if (!g_emulator) return "none";
 	if (auto* core = g_emulator->chipset.t4x) return StopReasonName(core->LastDebugStop().reason);
 	if (auto* eps = g_emulator->chipset.epscpu) return StopReasonName(eps->LastDebugStop().reason);
-	return "none";
+	return StopReasonName(g_emulator->chipset.cpu.LastDebugStop().reason);
 }
 
 uint32_t ce_snapshot_ptr() {
@@ -940,6 +982,7 @@ int ce_restore_snapshot(const uint8_t* data, int length) {
 			std::ios::in | std::ios::binary);
 		g_emulator->SetPaused(true);
 		g_emulator->chipset.LoadStateAll(state);
+        if (!g_emulator->chipset.t4x && !g_emulator->chipset.epscpu) g_emulator->chipset.cpu.CancelDebugRun();
 		ClearFrame();
 		ResetClock();
 		return 0;
@@ -994,7 +1037,7 @@ int ce_load_persistent(const uint8_t* data, int length) {
 }
 
 int ce_has_native_debugger() {
-	return g_emulator && (g_emulator->chipset.t4x || g_emulator->chipset.epscpu) ? 1 : 0;
+	return g_emulator ? 1 : 0;
 }
 
 const char* ce_last_error() {

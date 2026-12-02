@@ -83,7 +83,7 @@ export function App() {
     const pressedChords = new KeyChordTracker();
     const onKeyDown = (event: KeyboardEvent) => {
       const current = sessionRef.current;
-      if (!active) return;
+      if (!active || !current.coreReady) return;
       const target = event.target as HTMLElement | null;
       const inField =
         target?.tagName === "INPUT" ||

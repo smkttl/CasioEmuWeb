@@ -223,9 +223,9 @@ namespace casioemu {
 		void UnbindKeycode(int keycode) override {
 			keyboard_map.erase(static_cast<SDL_Keycode>(keycode));
 		}
-		void HandleKeycode(int keycode, bool pressed) override {
+		bool HandleKeycode(int keycode, bool pressed) override {
 			auto iterator = keyboard_map.find(static_cast<SDL_Keycode>(keycode));
-			if (iterator == keyboard_map.end()) return;
+			if (iterator == keyboard_map.end()) return false;
 			if (pressed) {
 				PressButton(buttons[iterator->second], false, iterator->second);
 			}
@@ -235,7 +235,8 @@ namespace casioemu {
 					else RecalculateEmuInput();
 				}
 			}
-		}
+		    return true;
+        }
 	};
 	struct DelayedReleaseParam {
 		Keyboard* keyboard;

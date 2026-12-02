@@ -1,3 +1,4 @@
+import { normalizeBindingCode } from "./keyBindings";
 import type {
   Breakpoint,
   CallFrame,
@@ -45,6 +46,7 @@ interface CoreModule {
   _ce_pc(): number;
   _ce_registers_json(): number;
   _ce_backtrace(): number;
+  _ce_stack_json(): number;
   _ce_disassemble(address: number, count: number): number;
   _ce_add_execution_breakpoint(address: number): number;
   _ce_remove_execution_breakpoint(address: number): number;
@@ -240,19 +242,6 @@ function parseBreakpoints(json: string): Breakpoint[] {
   ];
 }
 
-function parseBacktrace(text: string): CallFrame[] {
-  const frames: CallFrame[] = [];
-  const expression = /(?:0x)?([0-9A-Fa-f]{1,8})/g;
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const matches = [...line.matchAll(expression)];
-    if (!matches.length) continue;
-    const address = Number.parseInt(matches[0][1], 16);
-    const returnAddress = matches[1] ? Number.parseInt(matches[1][1], 16) : address;
-    frames.push({ address, returnAddress, label: line.trim() });
-  }
-  return frames;
-}
 
 const KEY_CODE_NAMES: Record<string, number> = {
   Escape: 27,
@@ -271,7 +260,7 @@ const KEY_CODE_NAMES: Record<string, number> = {
   ArrowUp: 38,
   ArrowRight: 39,
   ArrowDown: 40,
-  NumpadEnter: 13,
+  NumpadEnter: 0x1000000d,
   NumpadAdd: 107,
   NumpadSubtract: 109,
   NumpadMultiply: 106,
@@ -320,6 +309,7 @@ export function keyCodeFor(name: string): number | null {
     return 0x10000000 + (modifierMask << 16) + base;
   }
   if (KEY_CODE_NAMES[value] !== undefined) return KEY_CODE_NAMES[value];
+  if (value === "enter") return 13;
   if (/^F(?:[1-9]|1[0-2])$/.test(value)) {
     return 111 + Number.parseInt(value.slice(1), 10);
   }
@@ -336,13 +326,19 @@ export function keyCodeFor(name: string): number | null {
   const keypad = /^(?:Keypad|Numpad) (.+)$/i.exec(value);
   if (keypad) {
     const label = keypad[1];
+    if (/^[0-9]$/.test(label)) return 96 + Number.parseInt(label, 10);
     const mapped: Record<string, number> = {
-      Enter: 13,
+      Enter: 0x1000000d,
       Add: 107,
+      "+": 107,
       Subtract: 109,
+      "-": 109,
       Multiply: 106,
+      "*": 106,
       Divide: 111,
+      "/": 111,
       Decimal: 110,
+      ".": 110,
     };
     return mapped[label] ?? null;
   }
@@ -374,6 +370,15 @@ export class WasmEmulatorCore implements EmulatorCore {
   };
   private tickScheduled = false;
   private disposed = false;
+  private tickGeneration = 0;
+  private modelGeneration = 0;
+  private pendingStep: { resolve: () => void; reject: (error: Error) => void } | null = null;
+
+  private cancelStep() {
+    const step = this.pendingStep;
+    this.pendingStep = null;
+    step?.reject(new DOMException("Debugger operation cancelled.", "AbortError"));
+  }
 
   get capabilities() {
     return this.coreCapabilities;
@@ -384,10 +389,17 @@ export class WasmEmulatorCore implements EmulatorCore {
   }
 
   async loadModel(record: ModelRecord): Promise<void> {
+    this.cancelStep();
+    const generation = ++this.modelGeneration;
+    this.tickGeneration += 1;
     this.disposed = false;
     this.tickScheduled = false;
     const module = await loadCoreModule();
+    if (generation !== this.modelGeneration || this.disposed) {
+      throw new DOMException("Model load cancelled.", "AbortError");
+    }
     this.module = module;
+    this.modelInfo = {};
     if (module._ce_begin_model() !== 0) throw coreError(module, "Could not begin model.");
     for (const file of record.files) {
       const path = withCString(module, file.path, (pathPtr) =>
@@ -417,6 +429,7 @@ export class WasmEmulatorCore implements EmulatorCore {
   }
 
   async start(): Promise<void> {
+    this.cancelStep();
     const module = this.requireModule();
     if (module._ce_start() !== 0) throw coreError(module, "Could not start the core.");
     this.scheduleTicks();
@@ -424,17 +437,22 @@ export class WasmEmulatorCore implements EmulatorCore {
 
   pause(paused: boolean): void {
     if (!this.module) return;
+    if (paused) this.cancelStep();
     this.module._ce_pause(paused ? 1 : 0);
     if (!paused) this.scheduleTicks();
   }
 
   async reset(): Promise<void> {
+    this.cancelStep();
     const module = this.requireModule();
     if (module._ce_reset() !== 0) throw coreError(module, "Could not reset the core.");
     this.tickFrame();
   }
 
   async stop(): Promise<void> {
+    this.modelGeneration += 1;
+    this.tickGeneration += 1;
+    this.cancelStep();
     if (!this.module) return;
     this.tickScheduled = false;
     this.module._ce_shutdown();
@@ -455,19 +473,19 @@ export class WasmEmulatorCore implements EmulatorCore {
 
   bindKey(code: string, kiko: number): void {
     if (!this.module) return;
-    const keycode = keyCodeFor(code);
+    const keycode = keyCodeFor(normalizeBindingCode(code));
     if (keycode !== null) this.module._ce_bind_key(keycode, kiko);
   }
 
   unbindKey(code: string): void {
     if (!this.module) return;
-    const keycode = keyCodeFor(code);
+    const keycode = keyCodeFor(normalizeBindingCode(code));
     if (keycode !== null) this.module._ce_unbind_key(keycode);
   }
 
   handleKey(code: string, pressed: boolean): boolean {
     if (!this.module) return false;
-    const keycode = keyCodeFor(code);
+    const keycode = keyCodeFor(normalizeBindingCode(code));
     return keycode !== null && this.module._ce_handle_key(keycode, pressed ? 1 : 0) === 0;
   }
 
@@ -519,10 +537,10 @@ export class WasmEmulatorCore implements EmulatorCore {
     const registers = parseRegisters(readString(module, module._ce_registers_json()));
     const pc = registers.pc;
     const disassembly = parseDisassembly(
-      readString(module, module._ce_disassemble(Math.max(0, pc - 8), 16)),
+      readString(module, module._ce_disassemble(pc, 16)),
     );
     const breakpoints = parseBreakpoints(readString(module, module._ce_breakpoints_json()));
-    const callStack = parseBacktrace(readString(module, module._ce_backtrace()));
+    const callStack = JSON.parse(readString(module, module._ce_stack_json()) || "[]") as CallFrame[];
     const memory = await this.readMemory(0, 0x2000);
     return {
       registers,
@@ -538,7 +556,7 @@ export class WasmEmulatorCore implements EmulatorCore {
 
   async readMemory(base: number, length: number): Promise<Uint8Array> {
     const module = this.requireModule();
-    if (length < 0 || length > 1 << 20) throw new Error("Memory read size is invalid.");
+    if (!Number.isInteger(base) || base < 0 || !Number.isInteger(length) || length < 0 || length > 1 << 20 || base + length > 0x1000000) throw new Error("Memory read size is invalid.");
     const result = new Uint8Array(length);
     const ptr = module._malloc(Math.max(1, length));
     try {
@@ -553,6 +571,7 @@ export class WasmEmulatorCore implements EmulatorCore {
 
   async writeMemory(base: number, bytes: Uint8Array): Promise<void> {
     const module = this.requireModule();
+    if (!Number.isInteger(base) || base < 0 || base + bytes.byteLength > 0x1000000) throw new Error("Memory range is invalid.");
     withBytes(module, bytes, (ptr) => {
       if (module._ce_write_memory(base, ptr, bytes.byteLength) < 0) {
         throw coreError(module, "Memory write failed. Pause the emulator first.");
@@ -606,34 +625,31 @@ export class WasmEmulatorCore implements EmulatorCore {
     return parseBreakpoints(readString(module, module._ce_breakpoints_json()));
   }
 
-  async stepInto(): Promise<void> {
+  private async runStep(action: (module: CoreModule) => number): Promise<void> {
     this.pause(true);
     const module = this.requireModule();
-    if (module._ce_step_into() !== 0) throw coreError(module, "Step into failed.");
-    this.tickFrame();
+    if (!this.capabilities.debugger) throw new Error("This model does not support debugging.");
+    if (action(module) !== 0) throw coreError(module, "Debugger step failed.");
+    const completion = new Promise<void>((resolve, reject) => {
+      this.pendingStep = { resolve, reject };
+    });
+    this.scheduleTicks();
+    return completion;
   }
 
-  async stepOver(): Promise<void> {
-    this.pause(true);
-    const module = this.requireModule();
-    if (module._ce_step_over() !== 0) throw coreError(module, "Step over failed.");
-    this.tickFrame();
-  }
-
-  async stepOut(): Promise<void> {
-    this.pause(true);
-    const module = this.requireModule();
-    if (module._ce_step_out() !== 0) throw coreError(module, "Step out failed.");
-    this.tickFrame();
-  }
+  async stepInto(): Promise<void> { return this.runStep((module) => module._ce_step_into()); }
+  async stepOver(): Promise<void> { return this.runStep((module) => module._ce_step_over()); }
+  async stepOut(): Promise<void> { return this.runStep((module) => module._ce_step_out()); }
 
   async continue(): Promise<void> {
+    this.cancelStep();
     const module = this.requireModule();
     if (module._ce_continue() !== 0) throw coreError(module, "Continue failed.");
     this.scheduleTicks();
   }
 
   async runTo(address: number): Promise<void> {
+    this.cancelStep();
     const module = this.requireModule();
     if (module._ce_run_to(address) !== 0) throw coreError(module, "Run-to failed.");
     this.scheduleTicks();
@@ -656,6 +672,7 @@ export class WasmEmulatorCore implements EmulatorCore {
   }
 
   async restoreSnapshot(node: SnapshotNode): Promise<void> {
+    this.pause(true);
     const module = this.requireModule();
     withBytes(module, node.bytes, (ptr) => {
       if (module._ce_restore_snapshot(ptr, node.bytes.byteLength) !== 0) {
@@ -689,7 +706,10 @@ export class WasmEmulatorCore implements EmulatorCore {
   }
 
   dispose(): void {
+    this.modelGeneration += 1;
+    this.cancelStep();
     this.disposed = true;
+    this.tickGeneration += 1;
     this.tickScheduled = false;
     if (this.module) {
       this.module._ce_shutdown();
@@ -710,12 +730,27 @@ export class WasmEmulatorCore implements EmulatorCore {
   private scheduleTicks() {
     if (this.tickScheduled || this.disposed) return;
     this.tickScheduled = true;
+    const generation = ++this.tickGeneration;
     const tick = () => {
+      if (generation !== this.tickGeneration) return;
       if (!this.module) {
         this.tickScheduled = false;
         return;
       }
-      this.module._ce_tick_frame();
+      try {
+        this.module._ce_tick_frame();
+        if (this.pendingStep && this.module._ce_is_paused()) {
+          const step = this.pendingStep;
+          this.pendingStep = null;
+          step.resolve();
+        }
+      } catch (error) {
+        const step = this.pendingStep;
+        this.pendingStep = null;
+        step?.reject(error instanceof Error ? error : new Error(String(error)));
+        this.tickScheduled = false;
+        return;
+      }
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);

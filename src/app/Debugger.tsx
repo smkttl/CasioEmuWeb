@@ -118,7 +118,7 @@ function MemoryView({ session, paused }: { session: EmulatorSession; paused: boo
 
   const commit = async (rowAddress: number, index: number) => {
     const parsed = Number.parseInt(editValue, 16);
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 255) {
+    if (!/^[0-9a-f]{1,2}$/i.test(editValue)) {
       setError("Enter a hexadecimal byte between 00 and FF.");
       return;
     }
@@ -923,19 +923,19 @@ export function Debugger({ session, mobileOpen, onClose }: DebuggerProps) {
           {paused ? <Play size={15} /> : <Pause size={15} />}
           {paused ? "Continue" : "Pause"}
         </button>
-        <button onClick={() => void session.stepInto()} disabled={!session.coreReady} title="Step into">
+        <button onClick={() => void session.stepInto()} disabled={!session.coreReady || session.modelInfo?.capabilities?.debugger === false} title="Step into">
           <StepForward size={15} /> Step
         </button>
-        <button onClick={() => void session.stepOver()} disabled={!session.coreReady} title="Step over">
+        <button onClick={() => void session.stepOver()} disabled={!session.coreReady || session.modelInfo?.capabilities?.debugger === false} title="Step over">
           Over
         </button>
-        <button onClick={() => void session.stepOut()} disabled={!session.coreReady} title="Step out">
+        <button onClick={() => void session.stepOut()} disabled={!session.coreReady || session.modelInfo?.capabilities?.debugger === false} title="Step out">
           Out
         </button>
         <button
           className="icon-button"
           onClick={() => void session.reset()}
-          disabled={!session.coreReady}
+          disabled={!session.coreReady || session.modelInfo?.capabilities?.debugger === false}
           title="Reset"
         >
           <RotateCcw size={15} />

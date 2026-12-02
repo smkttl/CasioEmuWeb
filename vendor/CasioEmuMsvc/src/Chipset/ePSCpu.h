@@ -161,6 +161,7 @@ namespace casioemu {
 		uint32_t debug_target_pc_{};
 		uint8_t debug_target_stack_pointer_{};
 		bool honor_execution_breakpoints_{true};
+        bool skip_execution_breakpoint_{};
 		bool honor_memory_breakpoints_{true};
 		std::unordered_map<uint32_t, Eps6800ExecutionBreakpoint> execution_breakpoints_;
 		std::vector<Eps6800MemoryBreakpoint> memory_breakpoints_;

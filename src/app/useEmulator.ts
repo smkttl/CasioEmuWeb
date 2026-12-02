@@ -22,8 +22,8 @@ import {
 } from "../core/storage";
 import {
   assignBinding,
-  buttonBinding,
   bindingsForCore,
+  findBoundButton,
   resetBinding,
   type KeyBindingOverrides,
 } from "../core/keyBindings";
@@ -205,6 +205,7 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
           if (binding.code) core.bindKey(binding.code, binding.button.kiko);
         }
         const persistent = await getPersistentState(record.id);
+        if (cancelled || generation !== loadGeneration.current) return;
         if (persistent?.byteLength) {
           await core.loadPersistentState(persistent);
         }
@@ -287,11 +288,12 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
         if (core.coreReady && now - lastDebugAt > 220) {
           lastDebugAt = now;
           void core.readDebugState().then((nextDebug) => {
-            if (recordRef.current?.id === record.id) setDebug(nextDebug);
-          });
+            if (generation === frameLoopGeneration.current && recordRef.current?.id === record.id) setDebug(nextDebug);
+          }).catch(() => { /* A model may be disposed between frames. */ });
         }
         if (next.running) {
-          setStatus((current) => (current === "running" || current === "paused" ? current : "running"));
+          setStatus((current) => current === "running" || current === "paused"
+            ? (next.paused ? "paused" : "running") : current);
         }
       } catch {
         // The core reports fatal load errors through the session state.
@@ -307,12 +309,16 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
 
   const start = useCallback(async () => {
     if (!recordRef.current) return;
+    const generation = loadGeneration.current;
     setStatus("running");
     setMessage("Running.");
     try {
       await core.start();
+      if (generation !== loadGeneration.current) return;
       startedRef.current = true;
     } catch (error) {
+      if (generation !== loadGeneration.current) return;
+      startedRef.current = false;
       setStatus("error");
       setMessage(getErrorMessage(error));
     }
@@ -340,14 +346,21 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
 
   const runStep = useCallback(async (step: () => Promise<void>, label: string) => {
     if (!recordRef.current) return;
+    const generation = loadGeneration.current;
     try {
+      startedRef.current = true;
+      setStatus("running");
+      setMessage("Stepping…");
       await step();
+      if (generation !== loadGeneration.current) return;
       setFrame(core.readFrame());
       setDebug(await core.readDebugState());
       setStatus("paused");
       setMessage(label);
     } catch (error) {
-      setStatus("error");
+      if (generation !== loadGeneration.current) return;
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      setStatus("paused");
       setMessage(getErrorMessage(error));
     }
   }, []);
@@ -358,6 +371,7 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
   const continueRun = useCallback(async () => {
     try {
       await core.continue();
+      startedRef.current = true;
       setStatus("running");
       setMessage("Continuing.");
     } catch (error) {
@@ -369,6 +383,7 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
     async (address: number) => {
       try {
         await core.runTo(address);
+        startedRef.current = true;
         setStatus("running");
         setMessage(`Running to ${address.toString(16).toUpperCase()}.`);
       } catch (error) {
@@ -404,12 +419,9 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
     core.setKey(kiko, pressed);
     if (pressed && !startedRef.current) {
       startedRef.current = true;
-      void core.start().then(() => {
-        setStatus("running");
-        setMessage("Running.");
-      });
+      void start();
     }
-  }, [recordMacroKey]);
+  }, [recordMacroKey, start]);
 
   const releaseAll = useCallback(() => {
     if (macroRecorder.current.active) {
@@ -426,9 +438,7 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
     if (macroPlayback.current) return true;
     const handled = core.handleKey(code, pressed);
     if (handled && macroRecorder.current.active) {
-      const button = buttons.find(
-        (candidate) => buttonBinding(candidate, keyBindingsRef.current) === code,
-      );
+      const button = findBoundButton(code, buttons, keyBindingsRef.current);
       if (!button) return handled;
       if (pressed && recordedKeyboardKeys.current.has(code)) return handled;
       if (!pressed && !recordedKeyboardKeys.current.delete(code)) return handled;
@@ -442,17 +452,22 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
         });
       }
     }
+    if (handled && pressed && !startedRef.current) {
+      startedRef.current = true;
+      void start();
+    }
     return handled;
-  }, [buttons, recordMacroKey]);
+  }, [buttons, recordMacroKey, start]);
 
   const setKeyBinding = useCallback(
     async (button: ModelButton, code: string) => {
       const active = recordRef.current;
       if (!active) return;
       const previous = keyBindingsRef.current;
-      const previousCode = buttonBinding(button, previous);
       const next = assignBinding(previous, button, buttons, code);
-      if (previousCode) core.unbindKey(previousCode);
+      for (const binding of bindingsForCore(buttons, previous)) {
+        if (binding.code) core.unbindKey(binding.code);
+      }
       releaseAll();
       const nextBindings = bindingsForCore(buttons, next);
       for (const binding of nextBindings) {
@@ -470,17 +485,20 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
       const active = recordRef.current;
       if (!active) return;
       const previous = keyBindingsRef.current;
-      const next = resetBinding(previous, button);
-      const previousCode = buttonBinding(button, previous);
-      const nextCode = buttonBinding(button, next);
-      if (previousCode) core.unbindKey(previousCode);
+      const reset = resetBinding(previous, button);
+      const next = button.keyname ? assignBinding(reset, button, buttons, button.keyname) : reset;
+      for (const binding of bindingsForCore(buttons, previous)) {
+        if (binding.code) core.unbindKey(binding.code);
+      }
       releaseAll();
-      if (nextCode) core.bindKey(nextCode, button.kiko);
+      for (const binding of bindingsForCore(buttons, next)) {
+        if (binding.code) core.bindKey(binding.code, binding.button.kiko);
+      }
       keyBindingsRef.current = next;
       setKeyBindings(next);
       await saveKeyBindingOverrides(active.id, next);
     },
-    [releaseAll],
+    [buttons, releaseAll],
   );
 
   const persistNow = useCallback(async () => {
@@ -499,8 +517,11 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
     async (label: string, parentId: string | null) => {
       const active = recordRef.current;
       if (!active) throw new Error("No calculator is loaded.");
+      const generation = loadGeneration.current;
       const node = await core.saveSnapshot(label, parentId);
       await saveSnapshot(active.id, node);
+      if (generation !== loadGeneration.current) return node;
+      setStatus("paused");
       setSnapshots((current) => [...current, node]);
       return node;
     },
@@ -508,9 +529,13 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
   );
 
   const restoreSnapshotNow = useCallback(async (node: SnapshotNode) => {
+    const generation = loadGeneration.current;
     await core.restoreSnapshot(node);
+    if (generation !== loadGeneration.current) return;
+    const nextDebug = await core.readDebugState();
+    if (generation !== loadGeneration.current) return;
     setFrame(core.readFrame());
-    setDebug(await core.readDebugState());
+    setDebug(nextDebug);
     setStatus("paused");
     setMessage(`Restored “${node.label}”.`);
   }, []);
@@ -519,7 +544,9 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
     async (node: SnapshotNode) => {
       const active = recordRef.current;
       if (!active) return;
+      const generation = loadGeneration.current;
       await deleteSnapshot(active.id, node.id);
+      if (generation !== loadGeneration.current) return;
       setSnapshots((current) => current.filter((item) => item.id !== node.id));
     },
     [],
@@ -559,17 +586,24 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
   const restoreRam = useCallback(async (preview: RamImportPreview) => {
     const active = recordRef.current;
     if (!active) throw new Error("No calculator is loaded.");
+    if (preview.metadata.modelId !== active.id || preview.metadata.hardwareId !== active.hardwareId) {
+      throw new Error("The RAM file does not match the active model.");
+    }
+    const generation = loadGeneration.current;
     core.pause(true);
     const previous = await getPersistentState(active.id);
+    if (generation !== loadGeneration.current) throw new DOMException("Model changed.", "AbortError");
     try {
       await core.loadPersistentState(preview.payload);
       await savePersistentState(active.id, preview.payload);
+      if (generation !== loadGeneration.current) return;
       lastPersist.current = Date.now();
       setFrame(core.readFrame());
       setDebug(await core.readDebugState());
       setStatus("paused");
       setMessage(`Loaded RAM from ${preview.fileName}.`);
     } catch (error) {
+      if (generation !== loadGeneration.current) throw error;
       if (previous?.byteLength) {
         try {
           await core.loadPersistentState(previous);
@@ -639,7 +673,9 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
     if (!pendingRecording) throw new Error("There is no recording to save.");
     const macro = createMacro(name, pendingRecording);
     const next = upsertMacro(macroStoreRef.current, macro);
+    const generation = loadGeneration.current;
     await saveMacroStore(active.id, next);
+    if (generation !== loadGeneration.current) return macro;
     macroStoreRef.current = next;
     setMacroStore(next);
     setPendingRecording(null);
@@ -652,7 +688,9 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
     const active = recordRef.current;
     if (!active) return;
     const next = removeMacroFromStore(macroStoreRef.current, id);
+    const generation = loadGeneration.current;
     await saveMacroStore(active.id, next);
+    if (generation !== loadGeneration.current) return;
     macroStoreRef.current = next;
     setMacroStore(next);
   }, []);
@@ -661,7 +699,9 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
     const active = recordRef.current;
     if (!active) return;
     const next = normalizeMacroStore({ ...macroStoreRef.current, replaySpeed: speed });
+    const generation = loadGeneration.current;
     await saveMacroStore(active.id, next);
+    if (generation !== loadGeneration.current) return;
     macroStoreRef.current = next;
     setMacroStore(next);
   }, []);
@@ -738,6 +778,21 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
     if (status === "running") void setSetting("lastModelId", recordRef.current?.id ?? "");
   }, [status]);
 
+  const changeBreakpoint = async (breakpoint: Breakpoint, remove = false) => {
+    const generation = loadGeneration.current;
+    try {
+      if (remove) await core.removeBreakpoint(breakpoint);
+      else if (breakpoint.kind === "execution" && debug?.breakpoints.some(
+        (item) => item.kind === "execution" && item.address === breakpoint.address,
+      )) await core.removeBreakpoint(breakpoint);
+      else await core.addBreakpoint(breakpoint);
+      const next = await core.readDebugState();
+      if (generation === loadGeneration.current) setDebug(next);
+    } catch (error) {
+      if (generation === loadGeneration.current) setMessage(getErrorMessage(error));
+    }
+  };
+
   return {
     sessionKey,
     status,
@@ -764,8 +819,8 @@ export function useEmulator(record: ModelRecord | null): EmulatorSession {
     resetKeyBinding,
     readMemory: (address, length) => core.readMemory(address, length),
     writeMemory: (address, bytes) => core.writeMemory(address, bytes),
-    addBreakpoint: (breakpoint) => core.addBreakpoint(breakpoint),
-    removeBreakpoint: (breakpoint) => core.removeBreakpoint(breakpoint),
+    addBreakpoint: (breakpoint) => changeBreakpoint(breakpoint),
+    removeBreakpoint: (breakpoint) => changeBreakpoint(breakpoint, true),
     saveSnapshot: saveSnapshotNow,
     restoreSnapshot: restoreSnapshotNow,
     removeSnapshot: removeSnapshotNow,

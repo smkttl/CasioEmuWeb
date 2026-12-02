@@ -30,6 +30,9 @@ describe("register parsing", () => {
 });
 
 describe("physical key mapping", () => {
+  it("keeps keypad Enter independent of main Enter", () => {
+    expect(keyCodeFor("NumpadEnter")).not.toBe(keyCodeFor("Enter"));
+  });
   it.each([
     ["ArrowUp", 38],
     ["F5", 116],
@@ -50,8 +53,11 @@ describe("physical key mapping", () => {
   });
 
   it("supports Keypad-prefixed manifest names", () => {
-    expect(keyCodeFor("Keypad Enter")).toBe(13);
-    expect(keyCodeFor("Keypad 5")).toBeNull();
+    expect(keyCodeFor("Keypad Enter")).toBe(keyCodeFor("NumpadEnter"));
+    expect(keyCodeFor("Keypad 5")).toBe(101);
+    expect(keyCodeFor("Keypad +")).toBe(107);
+    expect(keyCodeFor("Keypad .")).toBe(110);
+    expect(keyCodeFor("enter")).toBe(13);
   });
 
   it("maps modifier chords into a stable synthetic keycode range", () => {

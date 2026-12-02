@@ -66,7 +66,7 @@ namespace casioemu {
 		switch (emulator.hardware_id) {
 		case HW_ES_PLUS:
 		case HW_SOLARII:
-			if (offset < rom_size)
+			if (offset < rom_size && rom_size - offset >= 2)
 				return le_read(rom[offset]);
 			else
 				return 0;
@@ -74,7 +74,10 @@ namespace casioemu {
 		case HW_CLASSWIZ:
 			if (emulator.chipset.SegmentAccess && segment_index == 5)
 				segment_index = 0;
-			if (segment_index < 4) {
+            if (segment_index < 4) {
+                if (offset >= rom_size || rom_size - offset < 2) return 0xffff;
+                if (emulator.chipset.remap && segment_index == 0 && segment_offset < 0x200 &&
+                    (offset + 0xfe00 >= rom_size || rom_size - (offset + 0xfe00) < 2)) return 0xffff;
 				if (emulator.chipset.remap)
 					return le_read(rom[offset + ((segment_index == 0 && segment_offset < 0x200) ? 0xFE00 : 0)]);
 				else
@@ -99,9 +102,11 @@ namespace casioemu {
 		}
 		case HW_FX_5800P:
 			if (segment_index < 2)
-				return le_read(rom[offset]);
-			if (segment_index >= 8)
-				return le_read(emulator.chipset.flash_data[offset & 0x7ffff]);
+                return offset < rom_size && rom_size - offset >= 2 ? le_read(rom[offset]) : 0xffff;
+			if (segment_index >= 8) {
+                const size_t flash_offset = offset & 0x7fffe;
+                return flash_offset < emulator.chipset.flash_data.size() && emulator.chipset.flash_data.size() - flash_offset >= 2 ? le_read(emulator.chipset.flash_data[flash_offset]) : 0xffff;
+            }
 			return 0xFFFF;
 		case HW_EPS6800:
 		case HW_EPS6009:
@@ -116,6 +121,18 @@ namespace casioemu {
 			return 0;
 		}
 	}
+    uint8_t MMU::ReadDebugMemory(uint32_t address) {
+        if (address > 0xffffff) return 0xff;
+        auto* segment = segment_dispatch[address >> 16];
+        auto* region = segment ? segment[address & 0xffff].region : nullptr;
+        return region && region->read ? region->read(region, address) : 0xff;
+    }
+    void MMU::WriteDebugMemory(uint32_t address, uint8_t data) {
+        if (address > 0xffffff) return;
+        auto* segment = segment_dispatch[address >> 16];
+        auto* region = segment ? segment[address & 0xffff].region : nullptr;
+        if (region && region->write) region->write(region, address, data);
+    }
 	uint8_t MMU::ReadData(size_t offset, bool softwareRead) {
 		if (IsEpsFamily(emulator.hardware_id)) {
 			if (!emulator.chipset.epscpu)
@@ -184,7 +201,11 @@ namespace casioemu {
 			printf("[MMU][Warn] Unmapped read: %x\n", (uint32_t)offset);
 			return 0;
 		}
-		return region->read(region, offset);
+        const auto value = region->read(region, offset);
+#ifdef CASIOEMU_REACT_CORE
+        if (softwareRead) emulator.chipset.cpu.DebugMemoryAccess(static_cast<uint32_t>(offset), value, false);
+#endif
+        return value;
 	}
 
 	void MMU::WriteData(size_t offset, uint8_t data, bool softwareWrite) {
@@ -231,7 +252,10 @@ namespace casioemu {
 #endif
 			return;
 		}
-		region->write(region, offset, data);
+        region->write(region, offset, data);
+#ifdef CASIOEMU_REACT_CORE
+        if (softwareWrite) emulator.chipset.cpu.DebugMemoryAccess(static_cast<uint32_t>(offset), data, true);
+#endif
 	}
 
 	size_t MMU::getRealOffset(size_t offset) {

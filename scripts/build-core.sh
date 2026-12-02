@@ -159,7 +159,7 @@ build() {
       "_ce_status_alpha_len","_ce_is_running","_ce_is_paused","_ce_set_display_color",
       "_ce_set_key","_ce_release_all","_ce_bind_key","_ce_unbind_key","_ce_handle_key",
       "_ce_read_memory","_ce_write_memory","_ce_pc","_ce_registers_json",
-      "_ce_backtrace","_ce_disassemble","_ce_add_execution_breakpoint",
+      "_ce_backtrace","_ce_stack_json","_ce_disassemble","_ce_add_execution_breakpoint",
       "_ce_remove_execution_breakpoint","_ce_add_memory_breakpoint",
       "_ce_remove_memory_breakpoint","_ce_breakpoints_json","_ce_step_into",
       "_ce_step_over","_ce_step_out","_ce_continue","_ce_run_to",

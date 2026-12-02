@@ -39,8 +39,10 @@ vi.mock("../core/wasm", () => ({ core }));
 import { useEmulator } from "./useEmulator";
 
 const buttons: ModelButton[] = [
-  { id: "one", kiko: 0x11, keyname: "Digit1", rect: { x: 0, y: 0, w: 1, h: 1 } },
+  { id: "one", kiko: 0x11, keyname: "1", rect: { x: 0, y: 0, w: 1, h: 1 } },
   { id: "shift", kiko: 0x12, keyname: "Shift+Digit9", rect: { x: 0, y: 0, w: 1, h: 1 } },
+  { id: "down", kiko: 0x13, keyname: "Down", rect: { x: 0, y: 0, w: 1, h: 1 } },
+  { id: "enter", kiko: 0x14, keyname: "Return", rect: { x: 0, y: 0, w: 1, h: 1 } },
 ];
 
 const record = {
@@ -92,8 +94,8 @@ describe("useEmulator macros", () => {
     expect(result.current.macros[0]).toMatchObject({
       name: "One",
       events: [
-        { kiko: 0x11, label: "Digit1", pressed: true },
-        { kiko: 0x11, label: "Digit1", pressed: false },
+        { kiko: 0x11, label: "1", pressed: true },
+        { kiko: 0x11, label: "1", pressed: false },
       ],
     });
   });
@@ -112,6 +114,29 @@ describe("useEmulator macros", () => {
       { kiko: 0x12, pressed: false },
     ]);
     expect(core.handleKey).toHaveBeenCalledWith("Shift+Digit9", true);
+  });
+
+  it("records digits, arrows, and return through manifest key aliases", async () => {
+    const { result } = renderHook(() => useEmulator(record));
+    await waitFor(() => expect(result.current.status).toBe("paused"));
+
+    act(() => result.current.startMacroRecording());
+    act(() => result.current.handleKey("Digit1", true));
+    act(() => result.current.handleKey("Digit1", false));
+    act(() => result.current.handleKey("ArrowDown", true));
+    act(() => result.current.handleKey("ArrowDown", false));
+    act(() => result.current.handleKey("Enter", true));
+    act(() => result.current.handleKey("Enter", false));
+    act(() => result.current.stopMacroRecording());
+
+    expect(result.current.pendingRecording?.events).toMatchObject([
+      { kiko: 0x11, pressed: true },
+      { kiko: 0x11, pressed: false },
+      { kiko: 0x13, pressed: true },
+      { kiko: 0x13, pressed: false },
+      { kiko: 0x14, pressed: true },
+      { kiko: 0x14, pressed: false },
+    ]);
   });
 
   it("records releases when all keys are released during a recording", async () => {
@@ -239,4 +264,56 @@ describe("useEmulator macros", () => {
     expect(result.current.pendingRecording).toBeNull();
     expect(result.current.recording).toBe(false);
   });
+});
+
+describe("debugger session regressions", () => {
+  it("starts on mapped physical input without recording", async () => {
+    const { result } = renderHook(() => useEmulator(record));
+    await waitFor(() => expect(result.current.status).toBe("paused"));
+    act(() => { result.current.handleKey("Digit1", true); });
+    await waitFor(() => expect(core.start).toHaveBeenCalledOnce());
+    expect(result.current.status).toBe("running");
+  });
+
+  it("tracks a native breakpoint stop", async () => {
+    const { result } = renderHook(() => useEmulator(record));
+    await waitFor(() => expect(result.current.status).toBe("paused"));
+    await act(async () => { await result.current.start(); });
+    core.readFrame.mockReturnValue({ revision: 1, running: true, paused: true } as never);
+    await waitFor(() => expect(result.current.status).toBe("paused"));
+  });
+
+  it("reports breakpoint errors without rejecting the UI event", async () => {
+    const { result } = renderHook(() => useEmulator(record));
+    await waitFor(() => expect(result.current.status).toBe("paused"));
+    core.addBreakpoint.mockRejectedValueOnce(new Error("Invalid breakpoint address"));
+    await act(async () => {
+      await result.current.addBreakpoint({ id: "bad", kind: "execution", address: 1, enabled: true });
+    });
+    expect(result.current.message).toBe("Invalid breakpoint address");
+    expect(result.current.coreReady).toBe(true);
+  });
+
+  it("keeps an unsuccessful Step Out recoverable", async () => {
+    const { result } = renderHook(() => useEmulator(record));
+    await waitFor(() => expect(result.current.status).toBe("paused"));
+    core.stepOut.mockRejectedValueOnce(new Error("Cannot step out: no active call frame."));
+    await act(async () => { await result.current.stepOut(); });
+    expect(result.current.status).toBe("paused");
+    expect(result.current.coreReady).toBe(true);
+    expect(result.current.message).toMatch(/no active call frame/);
+  });
+});
+
+it("toggles an execution breakpoint off when it is already present", async () => {
+  const breakpoint = { id: "exec-256", kind: "execution" as const, address: 256, enabled: true };
+  const { result } = renderHook(() => useEmulator(record));
+  await waitFor(() => expect(result.current.status).toBe("paused"));
+  core.readDebugState.mockResolvedValueOnce({ breakpoints: [breakpoint] } as never);
+  await act(async () => { await result.current.addBreakpoint(breakpoint); });
+  core.readDebugState.mockResolvedValueOnce({ breakpoints: [] } as never);
+  await act(async () => { await result.current.addBreakpoint(breakpoint); });
+  expect(core.addBreakpoint).toHaveBeenCalledOnce();
+  expect(core.removeBreakpoint).toHaveBeenCalledWith(breakpoint);
+  expect(result.current.debug?.breakpoints).toEqual([]);
 });

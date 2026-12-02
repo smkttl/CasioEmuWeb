@@ -11,7 +11,8 @@
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run",
     "test:watch": "vitest",
-    "core:build": "bash scripts/build-core.sh"
+    "core:build": "bash scripts/build-core.sh",
+    "core:test": "node scripts/test-core.mjs"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.2.6",

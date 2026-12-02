@@ -1356,16 +1356,27 @@ namespace casioemu {
 		Binary::Write(os, cpu.reg_sp);
 		Binary::Write(os, cpu.reg_ea);
 		Binary::Write(os, cpu.reg_dsr);
+#ifdef CASIOEMU_REACT_CORE
+        // Optional web extension: old snapshots ended after the CPU registers.
+        Binary::Write(os, uint32_t{0x57444231});
+        if (emulator.hardware_id != HW_TI_MATH_PRINT)
+            TransferTiState([&](auto&... fields) { (Binary::Write(os, fields), ...); });
+        Binary::Write(os, cpu.cpu_run_stat);
+        Binary::Write(os, cpu.impl_last_dsr);
+#ifdef DBG
+        auto frames = cpu.stack.get_const();
+        Binary::Write(os, static_cast<uint32_t>(frames->size()));
+        for (const auto& frame : *frames) Binary::Write(os, frame);
+#else
+        Binary::Write(os, uint32_t{0});
+#endif
+#endif
 	}
 
 	void Chipset::LoadStateAll(std::istream& is) {
 		const std::lock_guard execution_lock(emulator.access_mx);
 		// TI peripherals restore independently. Keep a complete rollback image so
 		// a later validation failure cannot leave the CPU and LCD at different times.
-		if (emulator.hardware_id != HW_TI_MATH_PRINT && !t4x) {
-			LoadStateUnchecked(is);
-			return;
-		}
 		std::ostringstream backup(std::ios::binary);
 		SaveStateAll(backup);
 		try {
@@ -1429,5 +1440,62 @@ namespace casioemu {
 		Binary::Read(is, cpu.reg_sp);
 		Binary::Read(is, cpu.reg_ea);
 		Binary::Read(is, cpu.reg_dsr);
+#ifdef CASIOEMU_REACT_CORE
+        if (!is) throw std::runtime_error("Truncated U8 snapshot");
+        if (is.rdbuf()->sgetc() != std::char_traits<char>::eof()) {
+            uint32_t version = 0;
+            Binary::Read(is, version);
+            if (version != 0x57444231) throw std::runtime_error("Invalid U8 snapshot extension");
+            auto read_field = [&](auto& field) {
+                using T = std::remove_reference_t<decltype(field)>;
+                if constexpr (std::is_same_v<T, bool>) {
+                    uint8_t value = 0; Binary::Read(is, value);
+                    if (value > 1) throw std::runtime_error("Invalid snapshot boolean");
+                    field = value != 0;
+                } else if constexpr (std::is_array_v<T> && std::is_same_v<std::remove_extent_t<T>, bool>) {
+                    for (auto& entry : field) {
+                        uint8_t value = 0; Binary::Read(is, value);
+                        if (value > 1) throw std::runtime_error("Invalid snapshot boolean");
+                        entry = value != 0;
+                    }
+                } else Binary::Read(is, field);
+            };
+            if (emulator.hardware_id != HW_TI_MATH_PRINT)
+                TransferTiState([&](auto&... fields) { (read_field(fields), ...); });
+            read_field(cpu.cpu_run_stat);
+            read_field(cpu.impl_last_dsr);
+            uint32_t frame_count = 0;
+            Binary::Read(is, frame_count);
+            if (frame_count > 4096) throw std::runtime_error("Invalid snapshot call stack");
+#ifdef DBG
+            auto frames = cpu.stack.get();
+            frames->clear();
+            for (uint32_t i = 0; i < frame_count; ++i) {
+                CPU::StackFrame frame{};
+                Binary::Read(is, frame);
+                frames->push_back(frame);
+            }
+#else
+            if (frame_count) throw std::runtime_error("Unsupported snapshot call stack");
+#endif
+            if (!is || run_mode < RM_STOP || run_mode > RM_HALT_H ||
+                pending_interrupt_count != std::count(std::begin(interrupts_active), std::end(interrupts_active), true))
+                throw std::runtime_error("Invalid U8 snapshot state");
+            for (size_t i = 0; i < EffectiveMICount; ++i)
+                MaskableInterrupts[i].enabled = data_int_mask & (uint64_t{1} << (i + 1));
+        } else {
+            // Legacy snapshots cannot restore requests; never retain a later reset.
+            std::fill(std::begin(interrupts_active), std::end(interrupts_active), false);
+            pending_interrupt_count = 0;
+            run_mode = RM_RUN;
+            cpu.cpu_run_stat = true;
+            cpu.impl_last_dsr = cpu.reg_dsr.raw;
+#ifdef DBG
+            cpu.stack.get()->clear();
+#endif
+        }
+        cpu.fetch_addition = 2;
+        cpu.CancelDebugRun();
+#endif
 	}
 } // namespace casioemu

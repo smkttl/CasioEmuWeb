@@ -342,8 +342,10 @@ namespace casioemu {
 	}
 
 	void CPU::Next() {
-		if (!cpu_run_stat)
-			return;
+#ifdef CASIOEMU_REACT_CORE
+        if (!DebugBeforeInstruction()) return;
+#endif
+		if (!cpu_run_stat) { debug_active_instruction = false; return; }
 
 		/**
 		 * `reg_dsr` only affects the current instruction. The old DSR is stored in
@@ -414,6 +416,10 @@ namespace casioemu {
 			emulator.SetPaused(true);
 		}
 		reg_dsr = 0;
+#ifdef CASIOEMU_REACT_CORE
+        DebugAfterInstruction();
+        if (debug_stop.stopped()) emulator.SetPaused(true);
+#endif
 	}
 
 	void CPU::SetMemoryModel(MemoryModel _memory_model) {
@@ -425,6 +431,8 @@ namespace casioemu {
 	}
 
 	void CPU::Reset() {
+        CancelDebugRun();
+        debug_instructions = 0;
 		reg_sp = emulator.chipset.mmu.ReadCode(0);
 		reg_dsr = 0;
 		reg_psw = 0;

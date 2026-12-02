@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "Binary.h"
+#include "CoreDebug.hpp"
 #include "Config.hpp"
 #include "Logger.hpp"
 
@@ -132,6 +133,33 @@ namespace casioemu {
 
 		void SetMemoryModel(MemoryModel memory_model);
 		void SetCPUModel(CPUModel cpu_model);
+        // Browser debugger: execution state is independent of the GUI hooks.
+        bool ConfigureExecutionBreakpoint(const ExecutionBreakpoint& bp);
+        void RemoveExecutionBreakpoint(uint32_t address);
+        std::vector<ExecutionBreakpoint> ExecutionBreakpointDetails() const;
+        bool AddMemoryBreakpoint(const MemoryBreakpoint& bp);
+        bool RemoveMemoryBreakpoint(uint32_t address, bool write);
+        std::vector<MemoryBreakpoint> MemoryBreakpoints() const { return debug_memory_breakpoints; }
+        void RequestContinue();
+        void RequestStepInto();
+        void RequestStepOver();
+        bool RequestStepOut();
+        void RequestRunToAddress(uint32_t address);
+        DebugStop LastDebugStop() const { return debug_stop; }
+        void CancelDebugRun();
+        void DebugMemoryAccess(uint32_t address, uint8_t value, bool write);
+        bool DebugBeforeInstruction();
+        void DebugAfterInstruction();
+        void DebugStopAt(DebugStopReason reason);
+        std::map<uint32_t, ExecutionBreakpoint> debug_execution_breakpoints;
+        std::vector<MemoryBreakpoint> debug_memory_breakpoints;
+        DebugStop debug_stop;
+        DebugStopReason debug_mode{DebugStopReason::None};
+        uint32_t debug_target{};
+        uint16_t debug_sp{};
+        size_t debug_level{};
+        uint64_t debug_instructions{};
+        bool debug_skip_execution{}, debug_active_instruction{};
 		void Next();
 		void Reset();
 		void Raise(size_t exception_level, size_t index);

@@ -55,6 +55,66 @@ const KEY_LABELS: Record<string, string> = {
   Tab: "Tab",
 };
 
+const KEY_NAME_ALIASES: Record<string, string> = {
+  Return: "Enter",
+  enter: "Enter",
+  Esc: "Escape",
+  Left: "ArrowLeft",
+  Right: "ArrowRight",
+  Up: "ArrowUp",
+  Down: "ArrowDown",
+  Enter: "Enter",
+  Backspace: "Backspace",
+  Tab: "Tab",
+  Space: "Space",
+  Home: "Home",
+  End: "End",
+  Del: "Delete",
+  Ins: "Insert",
+  PgUp: "PageUp",
+  PgDown: "PageDown",
+  "Page Up": "PageUp",
+  "Page Down": "PageDown",
+  "`": "Backquote",
+  "\\": "Backslash",
+  "[": "BracketLeft",
+  "]": "BracketRight",
+  ";": "Semicolon",
+  "'": "Quote",
+  ",": "Comma",
+  ".": "Period",
+  "/": "Slash",
+  "-": "Minus",
+  "=": "Equal",
+};
+
+function canonicalKeyName(name: string): string {
+  if (/^[0-9]$/.test(name)) return `Digit${name}`;
+  if (/^[A-Z]$/.test(name)) return `Key${name}`;
+  const keypad = /^(?:Keypad|Numpad) (?:([0-9])|(Enter|Add|Subtract|Multiply|Divide|Decimal|\+|-|\*|\/|\.))$/.exec(
+    name,
+  );
+  if (keypad) {
+    if (keypad[1] !== undefined) return `Numpad${keypad[1]}`;
+    const suffix =
+      {
+        Enter: "Enter",
+        Add: "Add",
+        "+": "Add",
+        Subtract: "Subtract",
+        "-": "Subtract",
+        Multiply: "Multiply",
+        "*": "Multiply",
+        Divide: "Divide",
+        "/": "Divide",
+        Decimal: "Decimal",
+        ".": "Decimal",
+      }[keypad[2]] ?? keypad[2];
+    return `Numpad${suffix}`;
+  }
+  return KEY_NAME_ALIASES[name] ?? name;
+}
+
 /** A per-button override. null means the user explicitly unbound the button. */
 export type KeyBindingOverrides = Record<string, string | null>;
 
@@ -97,6 +157,16 @@ export function parseKeyChord(code: string): ParsedKeyChord {
     }
   }
   return { modifiers, base };
+}
+
+/** Normalize manifest key names and KeyboardEvent codes to one comparable form. */
+export function normalizeBindingCode(code: string): string {
+  const { modifiers, base } = parseKeyChord(code);
+  return [...modifiers, canonicalKeyName(base)].join("+");
+}
+
+export function bindingsMatch(left: string, right: string): boolean {
+  return normalizeBindingCode(left) === normalizeBindingCode(right);
 }
 
 export function keyChordFromEvent(
@@ -186,6 +256,19 @@ export function buttonBinding(
     : button.keyname || null;
 }
 
+export function findBoundButton(
+  code: string,
+  buttons: ModelButton[],
+  overrides: KeyBindingOverrides,
+): ModelButton | null {
+  return (
+    buttons.find((button) => {
+      const binding = buttonBinding(button, overrides);
+      return binding !== null && bindingsMatch(binding, code);
+    }) ?? null
+  );
+}
+
 export function bindingOwner(
   code: string,
   buttons: ModelButton[],
@@ -193,7 +276,12 @@ export function bindingOwner(
   exceptId?: string,
 ): BindingConflict | null {
   for (const button of buttons) {
-    if (button.id !== exceptId && buttonBinding(button, overrides) === code) {
+    const binding = buttonBinding(button, overrides);
+    if (
+      button.id !== exceptId &&
+      binding !== null &&
+      bindingsMatch(binding, code)
+    ) {
       return { code, button };
     }
   }
@@ -207,10 +295,11 @@ export function assignBinding(
   code: string,
 ): KeyBindingOverrides {
   const next = { ...overrides };
-  const owner = bindingOwner(code, buttons, next, button.id);
-  if (owner) {
-    if (owner.button.keyname) delete next[owner.button.id];
+  let owner = bindingOwner(code, buttons, next, button.id);
+  while (owner) {
+    if (owner.button.keyname && !bindingsMatch(owner.button.keyname, code)) delete next[owner.button.id];
     else next[owner.button.id] = null;
+    owner = bindingOwner(code, buttons, next, button.id);
   }
   next[button.id] = code;
   return next;
@@ -239,8 +328,9 @@ export function bindingsForCore(
     const code = buttonBinding(button, overrides);
     // The core stores one owner per key. Preserve the first button in model
     // order when an imported config itself contains a duplicate.
-    if (code && claimed.has(code)) return { button, code: null };
-    if (code) claimed.add(code);
+    const normalized = code ? normalizeBindingCode(code) : "";
+    if (normalized && claimed.has(normalized)) return { button, code: null };
+    if (normalized) claimed.add(normalized);
     return { button, code };
   });
 }

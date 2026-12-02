@@ -23,6 +23,6 @@ namespace casioemu {
 		virtual void BindKeycode(int keycode, uint8_t code) = 0;
 		/// Remove any button mapping for a physical key.
 		virtual void UnbindKeycode(int keycode) = 0;
-		virtual void HandleKeycode(int keycode, bool pressed) = 0;
+		virtual bool HandleKeycode(int keycode, bool pressed) = 0;
 	};
 } // namespace casioemu

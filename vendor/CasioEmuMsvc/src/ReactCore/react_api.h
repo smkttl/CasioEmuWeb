@@ -36,6 +36,7 @@ int ce_write_memory(uint32_t address, const uint8_t* data, int length);
 uint32_t ce_pc(void);
 const char* ce_registers_json(void);
 const char* ce_backtrace(void);
+const char* ce_stack_json(void);
 const char* ce_disassemble(uint32_t address, int count);
 
 int ce_add_execution_breakpoint(uint32_t address);
