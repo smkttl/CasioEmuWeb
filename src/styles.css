@@ -293,7 +293,56 @@ code {
   gap: 8px;
 }
 
+.import-url {
+  width: min(100%, 530px);
+  margin-top: 18px;
+  text-align: left;
+}
+
+.import-url label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.import-url-row {
+  display: flex;
+  gap: 8px;
+}
+
+.import-url input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.56);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.import-url input:focus {
+  outline: 2px solid rgba(8, 123, 116, 0.25);
+  border-color: var(--teal);
+}
+
+.import-url p {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
 .import-actions button,
+.import-url button,
 .model-card-actions button,
 .debug-controls button,
 .calculator-controls button,
@@ -319,6 +368,7 @@ code {
 }
 
 .import-actions button:hover,
+.import-url button:hover,
 .model-card-actions button:hover,
 .debug-controls button:hover,
 .calculator-controls button:hover,
@@ -2153,6 +2203,14 @@ code {
   .drop-zone {
     min-height: 360px;
     padding: 22px 17px;
+  }
+
+  .import-url-row {
+    flex-direction: column;
+  }
+
+  .import-url button {
+    width: 100%;
   }
 
   .drop-icon {

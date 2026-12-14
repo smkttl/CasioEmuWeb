@@ -1,5 +1,6 @@
 import { readModelArchive } from "../core/archive";
 import {
+  MAX_ARCHIVE_BYTES,
   ImportError,
   prepareModelImport,
   sanitizeModelFiles,
@@ -62,6 +63,57 @@ export async function importPickerFiles(files: File[]): Promise<ImportPreview> {
 export async function importZip(file: File): Promise<ImportPreview> {
   const source = await readModelArchive(file, file.name);
   return prepareModelImport(source);
+}
+
+export async function importUrl(value: string, signal?: AbortSignal): Promise<ImportPreview> {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new ImportError("Enter a valid HTTP or HTTPS URL.", []);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new ImportError("Only HTTP and HTTPS URLs are supported.", []);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, { signal, redirect: "follow", credentials: "omit" });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new ImportError(
+      "Could not download the model ZIP. Check the URL, network connection, and whether the server allows cross-origin downloads.",
+      [],
+    );
+  }
+  if (!response.ok) {
+    throw new ImportError(`Could not download the model ZIP (HTTP ${response.status}).`, []);
+  }
+  const declaredSize = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declaredSize) && declaredSize > MAX_ARCHIVE_BYTES) {
+    throw new ImportError(
+      `The downloaded archive is ${declaredSize} bytes; the limit is ${MAX_ARCHIVE_BYTES} bytes.`,
+      [],
+    );
+  }
+  const buffer = await response.arrayBuffer();
+  if (buffer.byteLength > MAX_ARCHIVE_BYTES) {
+    throw new ImportError(
+      `The downloaded archive is ${buffer.byteLength} bytes; the limit is ${MAX_ARCHIVE_BYTES} bytes.`,
+      [],
+    );
+  }
+  const archive = {
+    size: buffer.byteLength,
+    arrayBuffer: async () => buffer,
+  } as Blob;
+  let sourceName = url.pathname.split("/").filter(Boolean).pop() || "model.zip";
+  try {
+    sourceName = decodeURIComponent(sourceName);
+  } catch {
+    // Keep the encoded path segment as the display name.
+  }
+  return prepareModelImport(await readModelArchive(archive, sourceName));
 }
 
 export async function importDroppedFiles(files: File[]): Promise<ImportPreview> {

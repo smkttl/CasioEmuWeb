@@ -1,8 +1,16 @@
-import { useRef, useState, type DragEvent } from "react";
-import { FolderOpen, ShieldCheck, Upload, FileArchive, Cpu, LockKeyhole } from "lucide-react";
+import { useRef, useState, type DragEvent, type FormEvent } from "react";
+import {
+  Cpu,
+  Download,
+  FileArchive,
+  FolderOpen,
+  LockKeyhole,
+  ShieldCheck,
+  Upload,
+} from "lucide-react";
 import type { ImportPreview, ModelRecord } from "../core/types";
 import { ImportError } from "../core/import";
-import { importDroppedFiles, importPickerFiles, importZip } from "./importFiles";
+import { importDroppedFiles, importPickerFiles, importUrl, importZip } from "./importFiles";
 
 interface ImportScreenProps {
   models: ModelRecord[];
@@ -29,6 +37,7 @@ export function ImportScreen({ models, onImported, onSelect, onDelete }: ImportS
   const zipRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [modelUrl, setModelUrl] = useState("");
   const [error, setError] = useState<ReturnType<typeof errorDetails> | null>(null);
 
   const runImport = async (task: () => Promise<ImportPreview>) => {
@@ -48,6 +57,11 @@ export function ImportScreen({ models, onImported, onSelect, onDelete }: ImportS
     setDragging(false);
     const files = [...event.dataTransfer.files];
     if (files.length) void runImport(() => importDroppedFiles(files));
+  };
+
+  const onDownload = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (modelUrl.trim()) void runImport(() => importUrl(modelUrl));
   };
 
   return (
@@ -135,6 +149,25 @@ export function ImportScreen({ models, onImported, onSelect, onDelete }: ImportS
               if (file) void runImport(() => importZip(file));
             }}
           />
+          <form className="import-url" onSubmit={onDownload}>
+            <label htmlFor="model-url">Download a model ZIP from a URL</label>
+            <div className="import-url-row">
+              <input
+                id="model-url"
+                type="url"
+                inputMode="url"
+                required
+                disabled={busy}
+                placeholder="https://example.com/model.zip"
+                value={modelUrl}
+                onChange={(event) => setModelUrl(event.target.value)}
+              />
+              <button type="submit" disabled={busy || !modelUrl.trim()}>
+                <Download size={17} /> Download ZIP
+              </button>
+            </div>
+            <p>The link must point directly to a ZIP and allow cross-origin downloads (CORS).</p>
+          </form>
           <small>Limits: 160 MB extracted, 4,096 files, no symlinks or encrypted ZIPs.</small>
         </div>
       </section>
