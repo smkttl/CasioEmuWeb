@@ -266,9 +266,11 @@ code {
 }
 
 .drop-zone h3 {
+  max-width: 100%;
   margin: 0;
   font-size: 21px;
   letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
 }
 
 .drop-zone p {

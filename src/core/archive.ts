@@ -1,4 +1,5 @@
 import { MAX_ARCHIVE_BYTES, MAX_FILE_COUNT, type ImportSource } from "./import";
+import { abortable, throwIfAborted } from "./abort";
 import type { ModelFile } from "./types";
 
 const ZIP_LOCAL_SIGNATURE = 0x04034b50;
@@ -120,21 +121,36 @@ async function decompressRaw(data: Uint8Array, method: number, expected: number)
   return output;
 }
 
-export async function readModelArchive(file: Blob, sourceName = "model.zip"): Promise<ImportSource> {
+export async function readModelArchive(
+  file: Blob,
+  sourceName = "model.zip",
+  signal?: AbortSignal,
+  onProgress?: (stage: string) => void,
+): Promise<ImportSource> {
+  throwIfAborted(signal);
   if (file.size > MAX_ARCHIVE_BYTES) {
     throw new Error(`The archive is ${file.size} bytes; the limit is ${MAX_ARCHIVE_BYTES} bytes.`);
   }
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  onProgress?.(`Reading ${sourceName}…`);
+  const bytes = new Uint8Array(await abortable(file.arrayBuffer(), signal));
+  throwIfAborted(signal);
   if (bytes.byteLength < 22) throw new Error("This file is not a valid ZIP archive.");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  onProgress?.("Reading ZIP directory…");
   const entries = readEntries(view, bytes);
+  const fileEntries = entries.filter(
+    (entry) =>
+      !entry.path.endsWith("/") &&
+      entry.path !== "__MACOSX" &&
+      !entry.path.startsWith("__MACOSX/") &&
+      !(entry.uncompressedSize === 0 && entry.compressedSize === 0),
+  );
   let total = 0;
   const files: ModelFile[] = [];
 
-  for (const entry of entries) {
-    if (entry.path.endsWith("/")) continue;
-    if (entry.path === "__MACOSX" || entry.path.startsWith("__MACOSX/")) continue;
-    if (entry.uncompressedSize === 0 && entry.compressedSize === 0) continue;
+  for (const [index, entry] of fileEntries.entries()) {
+    throwIfAborted(signal);
+    onProgress?.(`Extracting ${entry.path} (${index + 1}/${fileEntries.length})…`);
     total += entry.uncompressedSize;
     if (total > MAX_ARCHIVE_BYTES) {
       throw new Error(`The extracted archive exceeds ${MAX_ARCHIVE_BYTES} bytes.`);
@@ -150,10 +166,13 @@ export async function readModelArchive(file: Blob, sourceName = "model.zip"): Pr
     if (dataEnd > bytes.byteLength) {
       throw new Error(`The compressed data for ${entry.path} is truncated.`);
     }
-    const contents = await decompressRaw(
-      bytes.subarray(dataStart, dataEnd),
-      entry.method,
-      entry.uncompressedSize,
+    const contents = await abortable(
+      decompressRaw(
+        bytes.subarray(dataStart, dataEnd),
+        entry.method,
+        entry.uncompressedSize,
+      ),
+      signal,
     );
     files.push({
       path: entry.path,

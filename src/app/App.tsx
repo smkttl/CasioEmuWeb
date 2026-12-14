@@ -46,7 +46,9 @@ export function App() {
         const lastId = await getSetting("lastModelId", "");
         const shouldReopen = await getSetting("reopenLastModel", true);
         if (shouldReopen && lastId) {
-          const last = stored.find((model) => model.id === lastId) ?? (await getModel(lastId));
+          const last = stored.some((model) => model.id === lastId)
+            ? await getModel(lastId)
+            : undefined;
           if (last) setActive(last);
         }
       } finally {
@@ -62,8 +64,12 @@ export function App() {
   };
 
   const onSelect = (record: ModelRecord) => {
-    setActive(record);
-    void setSetting("lastModelId", record.id);
+    void (async () => {
+      const loaded = await getModel(record.id);
+      if (!loaded) return;
+      setActive(loaded);
+      void setSetting("lastModelId", record.id);
+    })();
   };
 
   const onDelete = async (record: ModelRecord) => {
@@ -164,7 +170,7 @@ export function App() {
     return (
       <ImportScreen
         models={models}
-        onImported={(preview) => void onImported(preview)}
+        onImported={onImported}
         onSelect={onSelect}
         onDelete={(record) => void onDelete(record)}
       />

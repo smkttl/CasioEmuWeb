@@ -3,16 +3,20 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   clearAllData,
   deletePersistentState,
+  deleteModel,
   deleteSnapshot,
+  getModel,
   getMacroStore,
   getPersistentState,
+  listModels,
   listSnapshots,
+  saveModel,
   savePersistentState,
   saveMacroStore,
   saveSnapshot,
 } from "./storage";
 import type { KeyMacro } from "./macros";
-import type { SnapshotNode } from "./types";
+import type { ModelRecord, SnapshotNode } from "./types";
 
 function snapshot(id: string, label: string, bytes: number[]): SnapshotNode {
   return {
@@ -81,6 +85,48 @@ describe("persistent RAM storage", () => {
 
     await deletePersistentState("model-a");
     expect(await getPersistentState("model-a")).toBeUndefined();
+  });
+});
+
+describe("model storage", () => {
+  beforeEach(async () => {
+    await clearAllData();
+  });
+
+  it("lists lightweight metadata and loads binary files only for the selected model", async () => {
+    const record = {
+      id: "model-a",
+      name: "Model A",
+      hardwareName: "ClassWiz",
+      hardwareId: 4,
+      source: "json",
+      importedAt: 1,
+      updatedAt: 2,
+      manifest: {
+        modelName: "Model A",
+        interfacePath: "skin.svg",
+      },
+      files: [
+        { path: "rom.bin", bytes: new Uint8Array([0, 1, 127, 255]), type: "application/octet-stream" },
+        { path: "skin.svg", bytes: new TextEncoder().encode("<svg/>"), type: "image/svg+xml" },
+      ],
+      bytes: 12,
+      romHash: "hash",
+      gameBufferSupported: false,
+    } as unknown as ModelRecord;
+
+    await saveModel(record);
+
+    const listed = await listModels();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({ id: "model-a", name: "Model A", files: [] });
+
+    const loaded = await getModel("model-a");
+    expect([...loaded!.files[0].bytes]).toEqual([0, 1, 127, 255]);
+    expect(new TextDecoder().decode(loaded!.files[1].bytes)).toBe("<svg/>");
+
+    await deleteModel("model-a");
+    expect(await getModel("model-a")).toBeUndefined();
   });
 });
 

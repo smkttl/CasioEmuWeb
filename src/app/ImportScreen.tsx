@@ -1,4 +1,4 @@
-import { useRef, useState, type DragEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import {
   Cpu,
   Download,
@@ -7,14 +7,21 @@ import {
   LockKeyhole,
   ShieldCheck,
   Upload,
+  X,
 } from "lucide-react";
 import type { ImportPreview, ModelRecord } from "../core/types";
 import { ImportError } from "../core/import";
-import { importDroppedFiles, importPickerFiles, importUrl, importZip } from "./importFiles";
+import {
+  importDroppedFiles,
+  importPickerFiles,
+  importUrl,
+  importZip,
+  type ImportProgress,
+} from "./importFiles";
 
 interface ImportScreenProps {
   models: ModelRecord[];
-  onImported: (preview: ImportPreview) => void;
+  onImported: (preview: ImportPreview) => void | Promise<void>;
   onSelect: (record: ModelRecord) => void;
   onDelete: (record: ModelRecord) => void;
 }
@@ -38,30 +45,61 @@ export function ImportScreen({ models, onImported, onSelect, onDelete }: ImportS
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [modelUrl, setModelUrl] = useState("");
+  const [stage, setStage] = useState("Starting model import…");
   const [error, setError] = useState<ReturnType<typeof errorDetails> | null>(null);
+  const importAbort = useRef<AbortController | null>(null);
 
-  const runImport = async (task: () => Promise<ImportPreview>) => {
+  useEffect(() => () => importAbort.current?.abort(), []);
+
+  const runImport = async (
+    task: (signal: AbortSignal, reportStage: ImportProgress) => Promise<ImportPreview>,
+  ) => {
+    const controller = new AbortController();
+    importAbort.current = controller;
     setBusy(true);
+    setStage("Starting model import…");
     setError(null);
+    const reportStage = (nextStage: string) => {
+      if (!controller.signal.aborted) setStage(nextStage);
+    };
     try {
-      onImported(await task());
+      const preview = await task(controller.signal, reportStage);
+      if (controller.signal.aborted) return;
+      setStage("Saving model in browser storage…");
+      await onImported(preview);
     } catch (cause) {
-      setError(errorDetails(cause));
+      if (!controller.signal.aborted) setError(errorDetails(cause));
     } finally {
-      setBusy(false);
+      if (importAbort.current === controller) {
+        importAbort.current = null;
+        setBusy(false);
+      }
     }
+  };
+
+  const cancelImport = () => {
+    setStage("Cancelling import…");
+    importAbort.current?.abort();
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragging(false);
     const files = [...event.dataTransfer.files];
-    if (files.length) void runImport(() => importDroppedFiles(files));
+    if (files.length) {
+      void runImport((signal, reportStage) =>
+        importDroppedFiles(files, signal, reportStage),
+      );
+    }
   };
 
   const onDownload = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (modelUrl.trim()) void runImport(() => importUrl(modelUrl));
+    if (modelUrl.trim()) {
+      void runImport((signal, reportStage) =>
+        importUrl(modelUrl, signal, undefined, reportStage),
+      );
+    }
   };
 
   return (
@@ -114,7 +152,9 @@ export function ImportScreen({ models, onImported, onSelect, onDelete }: ImportS
         >
           <span className="drop-index">01 / IMPORT</span>
           <div className="drop-icon">{busy ? <span className="spinner" /> : <Upload size={28} />}</div>
-          <h3>{busy ? "Reading model…" : "Drop a model folder or ZIP"}</h3>
+          <h3 aria-live={busy ? "polite" : undefined} aria-atomic={busy || undefined}>
+            {busy ? stage : "Drop a model folder or ZIP"}
+          </h3>
           <p>
             The folder must contain <code>config.json</code> or <code>config.bin</code>,
             its ROM, and the interface assets referenced by the config.
@@ -126,6 +166,11 @@ export function ImportScreen({ models, onImported, onSelect, onDelete }: ImportS
             <button disabled={busy} onClick={() => zipRef.current?.click()}>
               <FileArchive size={17} /> Choose ZIP
             </button>
+            {busy ? (
+              <button type="button" onClick={cancelImport}>
+                <X size={17} /> Cancel
+              </button>
+            ) : null}
           </div>
           <input
             ref={folderRef}
@@ -136,7 +181,11 @@ export function ImportScreen({ models, onImported, onSelect, onDelete }: ImportS
             onChange={(event) => {
               const files = [...(event.target.files ?? [])];
               event.target.value = "";
-              if (files.length) void runImport(() => importPickerFiles(files));
+              if (files.length) {
+                void runImport((signal, reportStage) =>
+                  importPickerFiles(files, signal, reportStage),
+                );
+              }
             }}
           />
           <input
@@ -146,7 +195,11 @@ export function ImportScreen({ models, onImported, onSelect, onDelete }: ImportS
             onChange={(event) => {
               const file = event.target.files?.[0];
               event.target.value = "";
-              if (file) void runImport(() => importZip(file));
+              if (file) {
+                void runImport((signal, reportStage) =>
+                  importZip(file, signal, reportStage),
+                );
+              }
             }}
           />
           <form className="import-url" onSubmit={onDownload}>

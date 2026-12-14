@@ -105,6 +105,35 @@ describe("model URL download", () => {
     );
   });
 
+  it("reports download, extraction, and validation stages", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(modelZip(), { status: 200 })),
+    );
+    const stages: string[] = [];
+
+    await importUrl(
+      "https://example.com/models/calculator.zip",
+      undefined,
+      undefined,
+      (stage) => stages.push(stage),
+    );
+
+    expect(stages).toEqual(
+      expect.arrayContaining([
+        "Connecting to example.com…",
+        "Reading calculator.zip…",
+        "Reading ZIP directory…",
+        "Extracting config.json (1/3)…",
+        "Extracting skin.svg (2/3)…",
+        "Extracting rom.bin (3/3)…",
+        "Validating model configuration…",
+      ]),
+    );
+    expect(stages.some((stage) => stage.startsWith("Downloading model ZIP…"))).toBe(true);
+    expect(stages.at(-1)).toBe("Validating model configuration…");
+  });
+
   it("rejects unsupported protocols and HTTP errors", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -112,5 +141,22 @@ describe("model URL download", () => {
     await expect(importUrl("file:///tmp/model.zip")).rejects.toThrow("Only HTTP and HTTPS");
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(importUrl("https://example.com/missing.zip")).rejects.toThrow("HTTP 404");
+  });
+
+  it("times out a stalled download", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: URL, options?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+        }),
+      ),
+    );
+
+    await expect(importUrl("https://example.com/slow.zip", undefined, 10)).rejects.toThrow(
+      "timed out",
+    );
   });
 });

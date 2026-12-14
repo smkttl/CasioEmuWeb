@@ -1,11 +1,17 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import { deserializeModelFiles, serializeModelFiles } from "./import";
+import { deserializeModelFiles } from "./import";
 import type { KeyBindingOverrides } from "./keyBindings";
 import { normalizeMacroStore, type MacroStore } from "./macros";
-import type { ModelRecord, SnapshotNode, StoredModelRecord } from "./types";
+import type { ModelFile, ModelRecord, SnapshotNode, StoredModelRecord } from "./types";
 
 const DB_NAME = "casio-emu-web";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+
+type ModelMetadata = Omit<ModelRecord, "files" | "interfaceUrl">;
+
+interface StoredModelFiles {
+  files: ModelFile[];
+}
 
 interface PersistentState {
   modelId: string;
@@ -27,7 +33,11 @@ interface Setting {
 interface CasioEmuDB extends DBSchema {
   models: {
     key: string;
-    value: StoredModelRecord;
+    value: ModelMetadata;
+  };
+  modelFiles: {
+    key: string;
+    value: StoredModelFiles;
   };
   persistent: {
     key: string;
@@ -49,9 +59,12 @@ let databasePromise: Promise<IDBPDatabase<CasioEmuDB>> | null = null;
 function database() {
   if (!databasePromise) {
     databasePromise = openDB<CasioEmuDB>(DB_NAME, DB_VERSION, {
-      upgrade(db) {
+      async upgrade(db, oldVersion, _newVersion, transaction) {
         if (!db.objectStoreNames.contains("models")) {
           db.createObjectStore("models");
+        }
+        if (!db.objectStoreNames.contains("modelFiles")) {
+          db.createObjectStore("modelFiles");
         }
         if (!db.objectStoreNames.contains("persistent")) {
           db.createObjectStore("persistent");
@@ -63,6 +76,31 @@ function database() {
         }
         if (!db.objectStoreNames.contains("settings")) {
           db.createObjectStore("settings");
+        }
+        if (oldVersion === 1) {
+          const models = transaction.objectStore("models");
+          const modelFiles = transaction.objectStore("modelFiles");
+          const [keys, legacyModels] = await Promise.all([
+            models.getAllKeys(),
+            models.getAll(),
+          ]);
+          const writes: Promise<unknown>[] = [];
+          for (let index = 0; index < legacyModels.length; index += 1) {
+            const key = keys[index];
+            const value = legacyModels[index] as unknown as StoredModelRecord;
+            if (
+              !value ||
+              typeof value !== "object" ||
+              !("record" in value) ||
+              !value.files
+            ) {
+              continue;
+            }
+            const files = deserializeModelFiles(value.files, value.fileTypes);
+            writes.push(models.put(value.record, key));
+            writes.push(modelFiles.put({ files }, key));
+          }
+          await Promise.all(writes);
         }
       },
       blocked() {
@@ -76,33 +114,34 @@ function database() {
 export async function listModels(): Promise<ModelRecord[]> {
   const db = await database();
   const values = await db.getAll("models");
-  return values.map(inflateModel).sort((a, b) => b.updatedAt - a.updatedAt);
+  return values
+    .map((record) => ({ ...record, files: [] }))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export async function getModel(id: string): Promise<ModelRecord | undefined> {
   const db = await database();
-  const value = await db.get("models", id);
-  return value ? inflateModel(value) : undefined;
+  const [record, payload] = await Promise.all([
+    db.get("models", id),
+    db.get("modelFiles", id),
+  ]);
+  return record && payload ? inflateModel(record, payload) : undefined;
 }
 
 export async function saveModel(record: ModelRecord): Promise<void> {
   const db = await database();
   const { files, interfaceUrl: _interfaceUrl, ...recordWithoutFiles } = record;
-  await db.put(
-    "models",
-    {
-      record: recordWithoutFiles,
-      files: serializeModelFiles(files),
-      fileTypes: Object.fromEntries(files.map((file) => [file.path, file.type])),
-    },
-    record.id,
-  );
+  const tx = db.transaction(["models", "modelFiles"], "readwrite");
+  await tx.objectStore("models").put(recordWithoutFiles, record.id);
+  await tx.objectStore("modelFiles").put({ files }, record.id);
+  await tx.done;
 }
 
 export async function deleteModel(id: string): Promise<void> {
   const db = await database();
-  const tx = db.transaction(["models", "persistent", "snapshots"], "readwrite");
+  const tx = db.transaction(["models", "modelFiles", "persistent", "snapshots"], "readwrite");
   await tx.objectStore("models").delete(id);
+  await tx.objectStore("modelFiles").delete(id);
   await tx.objectStore("persistent").delete(id);
   const snapshots = await tx.objectStore("snapshots").index("by-model").getAllKeys(id);
   for (const key of snapshots) await tx.objectStore("snapshots").delete(key);
@@ -189,9 +228,13 @@ export async function saveMacroStore(modelId: string, store: MacroStore): Promis
 
 export async function clearAllData(): Promise<void> {
   const db = await database();
-  const tx = db.transaction(["models", "persistent", "snapshots", "settings"], "readwrite");
+  const tx = db.transaction(
+    ["models", "modelFiles", "persistent", "snapshots", "settings"],
+    "readwrite",
+  );
   await Promise.all([
     tx.objectStore("models").clear(),
+    tx.objectStore("modelFiles").clear(),
     tx.objectStore("persistent").clear(),
     tx.objectStore("snapshots").clear(),
     tx.objectStore("settings").clear(),
@@ -199,14 +242,14 @@ export async function clearAllData(): Promise<void> {
   await tx.done;
 }
 
-function inflateModel(value: StoredModelRecord): ModelRecord {
-  const files = deserializeModelFiles(value.files, value.fileTypes);
-  const interfaceFile = files.find((file) => file.path === value.record.manifest.interfacePath);
+function inflateModel(record: ModelMetadata, payload: StoredModelFiles): ModelRecord {
+  const files = payload.files;
+  const interfaceFile = files.find((file) => file.path === record.manifest.interfacePath);
   const interfaceUrl =
     interfaceFile && interfaceFile.type !== "image/svg+xml"
       ? URL.createObjectURL(
           new Blob([interfaceFile.bytes as BlobPart], { type: interfaceFile.type }),
         )
       : undefined;
-  return { ...value.record, files, interfaceUrl };
+  return { ...record, files, interfaceUrl };
 }

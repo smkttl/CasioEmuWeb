@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ImportPreview } from "../core/types";
 
@@ -38,6 +38,104 @@ describe("model URL import", () => {
     fireEvent.click(screen.getByRole("button", { name: "Download ZIP" }));
 
     await waitFor(() => expect(onImported).toHaveBeenCalledWith(preview));
-    expect(imports.importUrl).toHaveBeenCalledWith("https://example.com/model.zip");
+    expect(imports.importUrl).toHaveBeenCalledWith(
+      "https://example.com/model.zip",
+      expect.any(AbortSignal),
+      undefined,
+      expect.any(Function),
+    );
+  });
+
+  it("shows import and storage stages while an import is active", async () => {
+    const preview = { record: { id: "staged" } } as ImportPreview;
+    let reportStage: ((stage: string) => void) | undefined;
+    let finishImport: ((value: ImportPreview) => void) | undefined;
+    imports.importUrl.mockImplementation(
+      (
+        _url: string,
+        _signal: AbortSignal,
+        _timeout: number | undefined,
+        onProgress: (stage: string) => void,
+      ) => {
+        reportStage = onProgress;
+        return new Promise<ImportPreview>((resolve) => {
+          finishImport = resolve;
+        });
+      },
+    );
+    let finishSave: (() => void) | undefined;
+    const onImported = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSave = resolve;
+        }),
+    );
+    render(
+      <ImportScreen
+        models={[]}
+        onImported={onImported}
+        onSelect={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Download a model ZIP from a URL"), {
+      target: { value: "https://example.com/model.zip" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Download ZIP" }));
+    await waitFor(() => expect(reportStage).toBeTypeOf("function"));
+
+    act(() => reportStage?.("Downloading model ZIP… 42%"));
+    expect(
+      screen.getByRole("heading", { name: "Downloading model ZIP… 42%" }),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      finishImport?.(preview);
+    });
+    expect(
+      await screen.findByRole("heading", { name: "Saving model in browser storage…" }),
+    ).toBeInTheDocument();
+    expect(onImported).toHaveBeenCalledWith(preview);
+
+    await act(async () => {
+      finishSave?.();
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Download ZIP" })).toBeEnabled(),
+    );
+  });
+
+  it("cancels a stalled import without reporting an error", async () => {
+    imports.importUrl.mockImplementation(
+      (_url: string, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("Cancelled", "AbortError")),
+          );
+        }),
+    );
+    const onImported = vi.fn();
+    render(
+      <ImportScreen
+        models={[]}
+        onImported={onImported}
+        onSelect={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Download a model ZIP from a URL"), {
+      target: { value: "https://example.com/slow.zip" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Download ZIP" }));
+    expect(await screen.findByRole("button", { name: "Cancel" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Download ZIP" })).toBeEnabled(),
+    );
+    expect(onImported).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
