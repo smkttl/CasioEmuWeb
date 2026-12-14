@@ -31,11 +31,13 @@ function errorDetails(error: unknown) {
     return {
       message: error.message,
       issues: error.issues,
+      directDownloadUrl: error.directDownloadUrl,
     };
   }
   return {
     message: error instanceof Error ? error.message : String(error),
     issues: [],
+    directDownloadUrl: undefined,
   };
 }
 
@@ -219,7 +221,10 @@ export function ImportScreen({ models, onImported, onSelect, onDelete }: ImportS
                 <Download size={17} /> Download ZIP
               </button>
             </div>
-            <p>The link must point directly to a ZIP and allow cross-origin downloads (CORS).</p>
+            <p>
+              The link must point directly to a ZIP and allow cross-origin downloads
+              (CORS). If that is blocked, open the link, save the ZIP, then use Choose ZIP.
+            </p>
           </form>
           <small>Limits: 160 MB extracted, 4,096 files, no symlinks or encrypted ZIPs.</small>
         </div>
@@ -236,6 +241,18 @@ export function ImportScreen({ models, onImported, onSelect, onDelete }: ImportS
                 </li>
               ))}
             </ul>
+          ) : null}
+          {error.directDownloadUrl ? (
+            <div className="import-error-action">
+              <a
+                href={error.directDownloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Download size={15} /> Open direct ZIP link
+              </a>
+              <span>Save the file in your browser, then return and use Choose ZIP.</span>
+            </div>
           ) : null}
           <p>
             ROMs and calculator skins are not distributed with this app. Use model

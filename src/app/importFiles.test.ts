@@ -101,7 +101,11 @@ describe("model URL download", () => {
     expect(preview.record.name).toBe("Downloaded Model");
     expect(fetchMock).toHaveBeenCalledWith(
       new URL("https://example.com/models/calculator.zip"),
-      expect.objectContaining({ credentials: "omit", redirect: "follow" }),
+      expect.objectContaining({
+        credentials: "omit",
+        mode: "cors",
+        redirect: "follow",
+      }),
     );
   });
 
@@ -141,6 +145,59 @@ describe("model URL download", () => {
     await expect(importUrl("file:///tmp/model.zip")).rejects.toThrow("Only HTTP and HTTPS");
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(importUrl("https://example.com/missing.zip")).rejects.toThrow("HTTP 404");
+  });
+
+  it("reports the failing stage and browser error when the connection is blocked", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockRejectedValue(new TypeError("Failed to fetch")),
+    );
+    const stages: string[] = [];
+
+    await expect(
+      importUrl(
+        "https://example.com/models/calculator.zip",
+        undefined,
+        undefined,
+        (stage) => stages.push(stage),
+      ),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/Could not connect to example\.com.*Failed to fetch/),
+      directDownloadUrl: "https://example.com/models/calculator.zip",
+    });
+    expect(stages).toEqual(["Connecting to example.com…"]);
+  });
+
+  it("reports how much was downloaded when the response stream breaks", async () => {
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        headers: new Headers(),
+        body: {
+          getReader: () => ({
+            read: () => {
+              reads += 1;
+              return reads === 1
+                ? Promise.resolve({ done: false, value: new Uint8Array([1, 2, 3]) })
+                : Promise.reject(new TypeError("Connection dropped"));
+            },
+            releaseLock: vi.fn(),
+            cancel: vi.fn().mockResolvedValue(undefined),
+          }),
+        },
+      }),
+    );
+
+    await expect(
+      importUrl("https://example.com/models/calculator.zip"),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/interrupted after 3 B.*Connection dropped/),
+      directDownloadUrl: "https://example.com/models/calculator.zip",
+    });
   });
 
   it("times out a stalled download", async () => {

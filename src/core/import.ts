@@ -615,6 +615,7 @@ export class ImportError extends Error {
   constructor(
     message: string,
     readonly issues: ModelValidationIssue[],
+    readonly directDownloadUrl?: string,
   ) {
     super(message);
     this.name = "ImportError";

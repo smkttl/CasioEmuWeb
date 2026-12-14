@@ -30,14 +30,26 @@ function downloadStage(received: number, total?: number) {
     : "Downloading model ZIP…";
 }
 
+function browserErrorDetail(error: unknown) {
+  if (error instanceof Error) {
+    return (error.name && error.name !== "Error"
+      ? `${error.name}: ${error.message}`
+      : error.message
+    ).slice(0, 240);
+  }
+  return String(error).slice(0, 240);
+}
+
 async function readResponseBuffer(
   response: Response,
   declaredSize: number | undefined,
   signal: AbortSignal,
   onProgress?: ImportProgress,
+  onBytes?: (received: number) => void,
 ): Promise<ArrayBuffer> {
-  if (!response.body) {
+  if (!response.body || typeof response.body.getReader !== "function") {
     const buffer = await abortable(response.arrayBuffer(), signal);
+    onBytes?.(buffer.byteLength);
     onProgress?.(downloadStage(buffer.byteLength, declaredSize));
     return buffer;
   }
@@ -60,6 +72,7 @@ async function readResponseBuffer(
       if (!value.byteLength) continue;
       chunks.push(value);
       received += value.byteLength;
+      onBytes?.(received);
       if (received > MAX_ARCHIVE_BYTES) {
         throw new ImportError(
           `The downloaded archive exceeds ${MAX_ARCHIVE_BYTES} bytes.`,
@@ -180,6 +193,17 @@ export async function importUrl(
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new ImportError("Only HTTP and HTTPS URLs are supported.", []);
   }
+  if (
+    url.protocol === "http:" &&
+    typeof window !== "undefined" &&
+    window.location.protocol === "https:"
+  ) {
+    throw new ImportError(
+      "This HTTPS page cannot fetch an insecure HTTP ZIP link. Use an HTTPS link, or open the ZIP link directly and import the downloaded file.",
+      [],
+      url.href,
+    );
+  }
 
   const controller = new AbortController();
   let timedOut = false;
@@ -193,31 +217,52 @@ export async function importUrl(
   signal?.addEventListener("abort", onAbort, { once: true });
   if (signal?.aborted) controller.abort();
 
+  let phase: "connect" | "download" = "connect";
+  let currentStage = `Connecting to ${url.host}…`;
+  let downloadedBytes = 0;
+  const reportStage: ImportProgress = (nextStage) => {
+    currentStage = nextStage;
+    onProgress?.(nextStage);
+  };
+
   let buffer: ArrayBuffer;
   try {
-    onProgress?.(`Connecting to ${url.host}…`);
+    reportStage(currentStage);
     const response = await fetch(url, {
       signal: controller.signal,
+      mode: "cors",
       redirect: "follow",
       credentials: "omit",
     });
     if (!response.ok) {
-      throw new ImportError(`Could not download the model ZIP (HTTP ${response.status}).`, []);
+      const statusText = response.statusText ? ` ${response.statusText}` : "";
+      throw new ImportError(
+        `Could not download the model ZIP (HTTP ${response.status}${statusText}).`,
+        [],
+      );
     }
     const contentLength = response.headers.get("content-length");
     const declaredSize = contentLength === null ? undefined : Number(contentLength);
-    if (declaredSize !== undefined && Number.isFinite(declaredSize) && declaredSize > MAX_ARCHIVE_BYTES) {
+    if (
+      declaredSize !== undefined &&
+      Number.isFinite(declaredSize) &&
+      declaredSize > MAX_ARCHIVE_BYTES
+    ) {
       throw new ImportError(
         `The downloaded archive is ${declaredSize} bytes; the limit is ${MAX_ARCHIVE_BYTES} bytes.`,
         [],
       );
     }
-    onProgress?.(downloadStage(0, declaredSize));
+    phase = "download";
+    reportStage(downloadStage(0, declaredSize));
     buffer = await readResponseBuffer(
       response,
       declaredSize,
       controller.signal,
-      onProgress,
+      reportStage,
+      (received) => {
+        downloadedBytes = received;
+      },
     );
   } catch (error) {
     if (error instanceof ImportError) throw error;
@@ -225,9 +270,18 @@ export async function importUrl(
       throw new ImportError("The model download timed out. Check the URL and try again.", []);
     }
     if (signal?.aborted) throw abortError();
+    const detail = browserErrorDetail(error);
+    if (phase === "connect") {
+      throw new ImportError(
+        `Could not connect to ${url.host}. The browser blocked the cross-origin request (CORS, mixed content, ad-blocker, or network/TLS failure). Browser reported: ${detail}. If the host does not allow cross-origin access, open the direct link and import the downloaded ZIP.`,
+        [],
+        url.href,
+      );
+    }
     throw new ImportError(
-      "Could not download the model ZIP. Check the URL, network connection, and whether the server allows cross-origin downloads.",
+      `The download from ${url.host} was interrupted${downloadedBytes > 0 ? ` after ${formatBytes(downloadedBytes)}` : ""}. Browser reported: ${detail}. Retry, or open the direct link and import the downloaded ZIP.`,
       [],
+      url.href,
     );
   } finally {
     if (timeout !== undefined) clearTimeout(timeout);
@@ -249,8 +303,8 @@ export async function importUrl(
   } catch {
     // Keep the encoded path segment as the display name.
   }
-  const source = await readModelArchive(archive, sourceName, signal, onProgress);
-  onProgress?.("Validating model configuration…");
+  const source = await readModelArchive(archive, sourceName, signal, reportStage);
+  reportStage("Validating model configuration…");
   const preview = await prepareModelImport(source);
   throwIfAborted(signal);
   return preview;

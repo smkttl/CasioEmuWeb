@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ImportError } from "../core/import";
 import type { ImportPreview } from "../core/types";
 
 const imports = vi.hoisted(() => ({
@@ -137,5 +138,33 @@ describe("model URL import", () => {
     );
     expect(onImported).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("offers the direct link when the browser blocks a URL download", async () => {
+    imports.importUrl.mockRejectedValue(
+      new ImportError(
+        "Could not connect to example.com.",
+        [],
+        "https://example.com/models/calculator.zip",
+      ),
+    );
+    render(
+      <ImportScreen
+        models={[]}
+        onImported={vi.fn()}
+        onSelect={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Download a model ZIP from a URL"), {
+      target: { value: "https://example.com/models/calculator.zip" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Download ZIP" }));
+
+    const link = await screen.findByRole("link", { name: "Open direct ZIP link" });
+    expect(link).toHaveAttribute("href", "https://example.com/models/calculator.zip");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
 });
